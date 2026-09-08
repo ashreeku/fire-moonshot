@@ -23,6 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from .clicks import HTML_PAGE as CLICKS_HTML, ClicksService, FrameCache, click_status
+from .classification import ClassificationService
 from .dashboard import DASHBOARD_HTML
 from .detect import VideoSpec, load_clicks, output_paths, run_detection_on_specs
 from . import results as results_api
@@ -45,8 +46,8 @@ from .triangulate_uploads import (
 
 UPLOAD_CHUNK = 1 << 20
 SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
-DATASET_STAGES = {"format", "detect", "triangulate", "run-all"}
-UPLOAD_STAGES = {"detect", "triangulate"}
+DATASET_STAGES = {"format", "detect", "triangulate", "classify", "run-all"}
+UPLOAD_STAGES = {"detect", "triangulate", "classify"}
 DATASET_FILE_NAMES = {
     "video.mp4",
     "metadata.json",
@@ -73,6 +74,10 @@ class WebConfig:
     @property
     def triangulation_root(self) -> Path:
         return self.work_root / "triangulation"
+
+    @property
+    def classification_root(self) -> Path:
+        return self.work_root / "classification"
 
     @property
     def clicks_json(self) -> Path:
@@ -181,7 +186,8 @@ def _effective_clicks(path: Path) -> Path | None:
         return None
 
 
-def build_status(cfg: WebConfig, runner: JobRunner) -> dict:
+def build_status(cfg: WebConfig, runner: JobRunner, classifier: ClassificationService | None = None) -> dict:
+    classifier = classifier or ClassificationService(cfg.triangulation_root, cfg.classification_root)
     dataset = [
         {"label": s.label, "has_detection": _has_detection(cfg, s)}
         for s in dataset_specs(cfg.formatted_root)
@@ -203,6 +209,7 @@ def build_status(cfg: WebConfig, runner: JobRunner) -> dict:
         "clicks": _safe_click_status(cfg.clicks_json),
         "uploads_clicks": _safe_click_status(cfg.uploads_clicks_json),
         "calibration": _calibration_status(cfg.uploads_calibration_json),
+        "classification": {source: classifier.status(source) for source in ("dataset", "upload")},
         "env": _env_info(),
         "job": runner.status(),
     }
@@ -283,8 +290,12 @@ def _safe_click_status(path: Path) -> dict | None:
         return None
 
 
-def _stage_fn(cfg: WebConfig, stage: str, source: str, only: list[str] | None, progress=None):
+def _stage_fn(cfg: WebConfig, stage: str, source: str, only: list[str] | None, progress=None,
+              classifier: ClassificationService | None = None):
     """Return a zero-arg callable that runs the requested stage."""
+    if stage == "classify":
+        classifier = classifier or ClassificationService(cfg.triangulation_root, cfg.classification_root)
+        return lambda: classifier.run(source, progress)
     if source == "upload":
         if stage == "triangulate":
             return _upload_triangulate_fn(cfg)
@@ -380,6 +391,7 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
     cfg.dataset_uploads_root.mkdir(parents=True, exist_ok=True)
     cfg.uploads_root.mkdir(parents=True, exist_ok=True)
     runner = JobRunner()
+    classifier = ClassificationService(cfg.triangulation_root, cfg.classification_root)
     clicks = _ClicksRegistry(cfg)
     result_frames = FrameCache()
 
@@ -414,7 +426,7 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
                 self._send(200, "text/html; charset=utf-8", RESULTS_HTML)
                 return
             if route == "/api/status":
-                self._json(200, build_status(cfg, runner))
+                self._json(200, build_status(cfg, runner, classifier))
                 return
             if route == "/api/results":
                 self._json(200, {
@@ -456,7 +468,10 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
             return results_api.load_centroids(cfg.detections_root, rel)
 
         def _load_trajectory(self, rel: str) -> dict:
-            return results_api.load_trajectory(cfg.triangulation_root, rel)
+            return {
+                **results_api.load_trajectory(cfg.triangulation_root, rel),
+                "classification": classifier.trajectory_status(rel)["result"],
+            }
 
         def _serve_results(self, query: dict, loader) -> None:
             rel = query.get("dir", [""])[0]
@@ -581,15 +596,26 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
             stage = body.get("stage", "")
             source = body.get("source", "dataset")
             only = body.get("only") or None
+            if source not in {"dataset", "upload"}:
+                self._json(400, {"error": "source must be upload or dataset"})
+                return
             valid = UPLOAD_STAGES if source == "upload" else DATASET_STAGES
             if stage not in valid:
                 self._json(400, {"error": f"invalid stage {stage!r} for {source}"})
                 return
+            if runner.is_running:
+                self._json(409, {"error": "a job is already running"})
+                return
+            if stage == "classify":
+                readiness = classifier.status(source)
+                if not readiness["ready"]:
+                    self._json(400, {"error": readiness["reason"]})
+                    return
             if source == "upload" and stage == "triangulate" and not cfg.uploads_calibration_json.exists():
                 self._json(400, {"error": "Upload a camera calibration first."})
                 return
             try:
-                fn = _stage_fn(cfg, stage, source, only, runner.set_progress)
+                fn = _stage_fn(cfg, stage, source, only, runner.set_progress, classifier)
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
@@ -662,7 +688,8 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
             self._json(200, {"extracted": extracted})
 
         def _handle_dataset_clear(self) -> None:
-            for root in (cfg.dataset_uploads_root, cfg.formatted_root, cfg.detections_root, cfg.triangulation_root):
+            for root in (cfg.dataset_uploads_root, cfg.formatted_root, cfg.detections_root,
+                         cfg.triangulation_root, cfg.classification_root):
                 if root.exists():
                     shutil.rmtree(root, ignore_errors=True)
             if cfg.clicks_json.exists():

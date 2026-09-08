@@ -56,7 +56,7 @@ header{position:sticky;top:0;z-index:30;border-bottom:1px solid var(--line);
 /* ---------- pipeline rail (signature) ---------- */
 .rail{margin:26px 0 8px}
 .rail-h{font-family:var(--mono);font-size:11px;letter-spacing:.28em;color:var(--faint);text-transform:uppercase;margin:0 0 12px}
-.stages{display:grid;grid-template-columns:repeat(4,1fr);gap:0;position:relative}
+.stages{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0;position:relative}
 .stage{position:relative;padding:16px 16px 18px;border:1px solid var(--line);background:var(--panel);
   border-right-width:0}
 .stage:first-child{border-radius:var(--r) 0 0 var(--r)}
@@ -146,6 +146,7 @@ button.danger:hover:not(:disabled){border-color:var(--ember);background:rgba(255
 .calib{margin-top:14px;border:1px solid var(--line);border-radius:10px;background:var(--raised);padding:14px}
 .calib-row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 .calib-row>div:first-child{flex:1;min-width:200px}
+.classification-result{color:var(--text);font-size:13px;line-height:1.6}
 .cal-state{font-family:var(--mono);font-size:11px;padding:2px 9px;border-radius:99px;border:1px solid var(--line);color:var(--faint)}
 .cal-state.ok{color:var(--green);border-color:rgba(70,209,127,.3);background:rgba(70,209,127,.08)}
 .cal-state.bad{color:var(--ember);border-color:rgba(255,106,43,.4);background:rgba(255,106,43,.1)}
@@ -244,6 +245,7 @@ button.danger:hover:not(:disabled){border-color:var(--ember);background:rgba(255
           <button onclick="annotate('dataset')" data-keep>@CLK Annotate</button>
           <button onclick="run('detect')" data-st="detect">@DET Detect</button>
           <button onclick="run('triangulate')" data-st="triangulate">@TRI Triangulate</button>
+          <button id="btn-ds-classify" onclick="run('classify')" data-st="classify" disabled aria-describedby="classification-hint">@CLS Classification</button>
           <button class="primary" onclick="run('run-all')" data-st="run-all">@RUN Run all</button>
         </div>
         <p class="hint">Leave all clips unchecked to process every formatted camera.</p>
@@ -299,7 +301,15 @@ button.danger:hover:not(:disabled){border-color:var(--ember);background:rgba(255
           <button onclick="annotate('upload')" data-keep>@CLK Annotate</button>
           <button class="primary" onclick="run('detect')" data-st="detect">@DET Run 2D detection</button>
           <button id="btn-up-tri" onclick="run('triangulate')" data-st="triangulate">@TRI Triangulate (3D)</button>
+          <button id="btn-up-classify" onclick="run('classify')" data-st="classify" disabled aria-describedby="classification-hint">@CLS Classification</button>
         </div>
+      </div>
+
+      <div class="calib" id="classification-panel">
+        <b>Autopilot classification</b>
+        <p id="classification-hint" class="hint" role="status">Complete triangulation and cache the classifier model first.</p>
+        <div id="classification-results"></div>
+        <p class="hint">Classifies all ready 3D trajectories in the selected mode. Coordinates must use meters and vertical Z; time uses seconds. Too few usable turn windows can return Unknown. Vote share is not a class probability.</p>
       </div>
 
     </div>
@@ -313,6 +323,7 @@ button.danger:hover:not(:disabled){border-color:var(--ember);background:rgba(255
         <li><b>Annotate.</b> Click the drone once per clip so SAM3 knows what to follow. Optional &mdash; skip it to use the text prompt.</li>
         <li><b>Detect.</b> SAM3 tracks the drone frame-by-frame and saves 2D centroid tracks.</li>
         <li><b>Triangulate.</b> 5-27 mode fuses tracks against mocap; clip mode uses your supplied camera poses.</li>
+        <li><b>Classification.</b> Classify the reconstructed flight path as PX4, ArduPilot, or Unknown.</li>
       </ol>
     </div>
     <div class="aside-sec">
@@ -330,6 +341,7 @@ button.danger:hover:not(:disabled){border-color:var(--ember);background:rgba(255
       <div class="kv"><span>5-27 uploads</span><b>/work/dataset_uploads</b></div>
       <div class="kv"><span>2D tracks</span><b>/work/detections</b></div>
       <div class="kv"><span>3D trajectory</span><b>/work/triangulation</b></div>
+      <div class="kv"><span>classification</span><b>/work/classification</b></div>
       <div class="kv"><span>clicks</span><b id="kv-clicks">/work/clicks.json</b></div>
     </div>
   </div></aside>
@@ -352,20 +364,22 @@ button.danger:hover:not(:disabled){border-color:var(--ember);background:rgba(255
 const ICONS={
  '@FMT':'M3 7h18M3 12h18M3 17h10','@CLK':'M12 2v4M12 18v4M2 12h4M18 12h4M7 7l3 3M14 14l3 3',
  '@DET':'M12 5C6 5 2.7 12 2.7 12S6 19 12 19s9.3-7 9.3-7S18 5 12 5Z','@TRI':'M12 3l9 16H3z',
- '@RUN':'M5 4l14 8-14 8z'};
+ '@CLS':'M4 5h16M4 12h10M4 19h6M16 17l2 2 4-5','@RUN':'M5 4l14 8-14 8z'};
 const STAGES=[
  {id:'format',icon:'@FMT',name:'Format',desc:'Straighten and standardize the raw phone clips.'},
  {id:'clicks',icon:'@CLK',name:'Annotate',desc:'Click the drone once per clip to lock onto it.'},
  {id:'detect',icon:'@DET',name:'Detect',desc:'Track the drone frame-by-frame in 2D with SAM3.'},
  {id:'triangulate',icon:'@TRI',name:'Triangulate',desc:'Fuse the camera tracks into one 3D flight path.'},
+ {id:'classify',icon:'@CLS',name:'Classification',desc:'Identify the autopilot from the 3D trajectory.'},
 ];
 function svg(cls,d){return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`;}
-let mode='dataset',since=0,polling=false,lastJob='';
+let mode='dataset',since=0,polling=false,lastJob='',lastStatus=null;
 
 function setMode(m){mode=m;
  for(const k of ['dataset','upload']){
    document.getElementById('tab-'+k).classList.toggle('active',k===m);
-   document.getElementById('mode-'+k).classList.toggle('hidden',k!==m);}}
+   document.getElementById('mode-'+k).classList.toggle('hidden',k!==m);}
+ if(lastStatus){renderStages(lastStatus);renderClassification(lastStatus);}refresh();}
 function selected(which){return [...document.querySelectorAll('.cb-'+which+':checked')].map(c=>c.value);}
 function toggleAll(which){const on=document.getElementById((which==='dataset'?'ds':'up')+'-all').checked;
  document.querySelectorAll('.cb-'+which).forEach(c=>c.checked=on);}
@@ -379,14 +393,15 @@ function renderChips(s){const e=s.env||{};const j=s.job;
 
 function stageState(s,id){
  const j=s.job,parts=(j.name||'').split(':'),jstage=parts[1]||parts[0];
- if(j.status==='running'){ if(jstage===id) return 'active';
-   if(jstage==='run-all'&&id!=='clicks') return 'active'; }
+ if(j.status==='running'&&parts[0]===mode){ if(jstage===id) return 'active';
+   if(jstage==='run-all'&&id!=='clicks'&&id!=='classify') return 'active'; }
  if(id==='format') return (s.outputs.formatted&&s.dataset.length)?'done':'idle';
  if(id==='clicks'){const c=mode==='upload'?s.uploads_clicks:s.clicks; if(c&&c.clicked>0) return c.pending?'partial':'done'; return 'idle';}
  if(id==='detect'){const all=mode==='upload'?s.uploads:s.dataset;const tot=all.length;
    const done=all.filter(v=>v.has_detection).length;
    if(!tot)return 'idle'; return done>=tot?'done':(done?'partial':'idle');}
  if(id==='triangulate') return (mode==='upload'?s.outputs.uploads_triangulation:s.outputs.triangulation)?'done':'idle';
+ if(id==='classify'){const c=s.classification[mode];return c.n_classified?(c.n_classified===c.trajectories.length?'done':'partial'):'idle';}
  return 'idle';}
 function stageMetric(s,id){
  if(id==='format') return s.dataset.length?s.dataset.length+' clips':'';
@@ -394,6 +409,7 @@ function stageMetric(s,id){
  if(id==='detect'){const all=mode==='upload'?s.uploads:s.dataset;
    return all.length?all.filter(v=>v.has_detection).length+'/'+all.length:'';}
  if(id==='triangulate'){ if(mode==='upload')return s.outputs.uploads_triangulation?'solved':''; return s.outputs.triangulation?'solved':''; }
+ if(id==='classify'){const c=s.classification[mode];return c.trajectories.length?c.n_classified+'/'+c.trajectories.length:'';}
  return '';}
 const LABELS={idle:'Idle',active:'Running',partial:'Partial',done:'Complete'};
 function renderStages(s){
@@ -440,6 +456,7 @@ async function removeCamera(label){
 
 async function refresh(){
  let s; try{ s=await(await fetch('/api/status')).json(); }catch(e){ return; }
+ lastStatus=s;
  renderChips(s); renderStages(s);
  renderList('ds-list','dataset',s.dataset,'No formatted clips yet','Upload a 5-27 run zip, then run Format.');
  renderCards(s.uploads,(s.calibration||{}).cameras||[]);
@@ -456,8 +473,33 @@ async function refresh(){
  const detUp=s.uploads.filter(v=>v.has_detection).length;
  const tri=document.getElementById('btn-up-tri');
  if(tri)tri.disabled=running||!cal.present||detUp<2;
+ renderClassification(s);
  updateProgress(j);
  if(running&&!polling)pollLog();
+}
+function renderClassification(s){
+ const running=s.job.status==='running';
+ for(const [source,id] of [['dataset','btn-ds-classify'],['upload','btn-up-classify']]){
+   const c=s.classification[source],b=document.getElementById(id);
+   b.disabled=running||!c.ready;b.title=running?'Wait for the current job to finish.':c.reason;
+ }
+ const c=s.classification[mode];
+ document.getElementById('classification-hint').textContent=running?'Wait for the current job to finish.':c.reason;
+ const list=document.getElementById('classification-results');list.replaceChildren();
+ for(const row of c.trajectories){
+   const p=document.createElement('p');p.className=row.result?'classification-result':'hint';
+   const label=document.createElement('b');label.textContent=row.run+': ';p.appendChild(label);
+   const r=row.result;
+   let detail=r?r.prediction+' ('+r.reason+')':row.ready?'Ready; classification has not run for this trajectory.':row.reason;
+   if(r&&r.vote_fraction!=null)detail+=' | vote share '+(100*r.vote_fraction).toFixed(1)+'%';
+   if(r)detail+=' | accepted windows '+r.n_accepted+'/'+r.n_windows;
+   p.appendChild(document.createTextNode(detail));
+   if(r){const b=document.createElement('button');b.textContent='Download JSON';b.style.marginLeft='10px';
+     b.onclick=()=>{const url=URL.createObjectURL(new Blob([JSON.stringify(r,null,2)+'\\n'],{type:'application/json'}));
+       const a=document.createElement('a');a.href=url;a.download=row.run+'_prediction.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+     p.appendChild(b);}
+   list.appendChild(p);
+ }
 }
 function updateProgress(j){
  const bar=document.getElementById('jprog'),txt=document.getElementById('jprogtext'),p=j&&j.progress;

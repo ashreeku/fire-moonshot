@@ -91,6 +91,7 @@ input[type=range]{flex:1;accent-color:var(--ember)}
         <input type="range" id="triscrub" min="0" value="0">
       </div>
       <div class="meta" id="trimeta"></div>
+      <div class="meta" id="classification" role="status"></div>
       <div class="controls" id="tridl" style="display:none">
         <button onclick="downloadTraj('csv')">Download CSV</button>
         <button onclick="downloadTraj('npz')">Download .npz</button>
@@ -238,6 +239,11 @@ async function loadTri(dir){
  stopTri();
  tri.dir=dir;
  tri.data=await (await fetch('/api/trajectory?dir='+encodeURIComponent(dir))).json();
+ const prediction=tri.data.classification;
+ document.getElementById('classification').textContent=prediction?
+   'Autopilot: '+prediction.prediction+' ('+prediction.reason+') | accepted windows '+prediction.n_accepted+'/'+prediction.n_windows+
+   (prediction.vote_fraction==null?'':' | vote share '+(prediction.vote_fraction*100).toFixed(1)+'% (not probability)'):
+   'Autopilot: run Classification on the Control page for this trajectory.';
  tri.marker=0;setupView();drawScene();
  document.getElementById('trictrl').style.display='flex';
  document.getElementById('tridl').style.display='flex';

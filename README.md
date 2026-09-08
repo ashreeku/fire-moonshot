@@ -210,6 +210,40 @@ to CPU; use `--device cuda` with Docker GPU access if desired. Results are
 printed as JSON and optionally saved to `--output`. The adapter passes the full
 trajectory to the classifier without the dashboard's downsampling.
 
+The Control page also has a **Classification** button immediately after
+**Triangulate**, in both input modes. It becomes available when no job is running,
+the pinned classifier model is cached, and at least one completed trajectory in
+the selected mode has 10 finite position/time samples with distinct timestamps.
+The server checks these conditions again when the button is pressed. Missing
+requirements are shown below the buttons. The cache check does not download or
+load a neural network; the worker verifies the model checksum before loading it.
+
+Classification processes all eligible trajectories in the current mode, using the
+full `trajectory.npz` (`times_s`, `trajectory_smooth`) in `vision` mode on CPU.
+Camera checkboxes only select detection inputs. Coordinates must use meters and
+vertical Z, with time in seconds. The worker reuses the loaded classifier and
+writes `classification/<run>/prediction.json` (or
+`classification/uploads/prediction.json`). The Control page displays results and
+offers JSON downloads; the Results page shows the prediction beside the selected
+3D trajectory. Changed trajectory contents invalidate the displayed prediction.
+`Unknown` is a completed result with a reason, including missing turn segments or
+insufficient accepted windows. Vote share is not a calibrated class probability.
+**Run all** still runs formatting, detection, and triangulation; press
+**Classification** afterward.
+
+Existing triangulation conditions are unchanged: in Upload clips, the button
+requires an idle worker, a valid calibration document, and at least two clips with
+detection summaries. At execution, at least two calibration `video` names must
+match saved centroid tracks; frame reconstruction also needs overlapping valid
+observations and acceptable geometry/reprojection error. The 5-27 dataset button
+only checks whether a job is running; its worker requires the formatted camera
+data, detection tracks, and mocap/calibration inputs. Thus an enabled Triangulate
+button alone does not guarantee a usable trajectory.
+
+After editing dashboard sources, rebuild `firetrack:classifier-0.1.0` and restart
+the webui container to use the updated page; the Docker command above only mounts
+the cache and work outputs, not the application sources.
+
 For Python callers:
 
 ```python
