@@ -92,6 +92,19 @@ def _cmd_webui(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_classify(args: argparse.Namespace) -> int:
+    from .classify import classify_trajectory
+
+    result = classify_trajectory(
+        args.trajectory, output_path=args.output,
+        measurement_type=args.measurement_type,
+        device=args.device, batch_size=args.batch_size,
+        local_files_only=args.offline,
+    )
+    print(json.dumps(result, indent=2, allow_nan=False))
+    return 0
+
+
 def _cmd_run_all(args: argparse.Namespace) -> int:
     formatted_root = args.work_root / "formatted"
     detections_root = args.work_root / "detections"
@@ -178,6 +191,15 @@ def build_parser() -> argparse.ArgumentParser:
     tri.add_argument("--calibrate-only", action="store_true", help="Only estimate and save calibration.")
     tri.add_argument("--calibration-json", type=_path, help="Calibration JSON to read or write.")
     tri.set_defaults(func=_cmd_triangulate)
+
+    classify = subparsers.add_parser("classify", help="Classify an unlabeled full trajectory CSV or NPZ.")
+    classify.add_argument("--trajectory", required=True, type=_path, help="Full triangulation CSV or NPZ.")
+    classify.add_argument("--output", type=_path, help="Optional output JSON path.")
+    classify.add_argument("--measurement-type", choices=("vision", "mocap"), default="vision")
+    classify.add_argument("--device", default="cpu", help="Classifier device, e.g. cpu or cuda.")
+    classify.add_argument("--batch-size", default=128, type=int)
+    classify.add_argument("--offline", action="store_true", help="Use cached weights without network access.")
+    classify.set_defaults(func=_cmd_classify)
 
     run_all = subparsers.add_parser("run-all", help="Run format, detect, and triangulate in sequence.")
     run_all.add_argument("--raw-root", required=True, type=_path, help="Raw 5-27 dataset root.")

@@ -2,3 +2,5 @@ numpy>=1.26
 opencv-python-headless>=4.9
 torch>=2.6
 sam3==0.1.2
+huggingface-hub>=0.30,<1.0
+fire-moonshot-classifier @ https://github.com/mhcho1994/FIRE_moonshot_classifier/releases/download/v0.1.0/fire_moonshot_classifier-0.1.0-py3-none-any.whl#sha256=b6c868b9b1eb58e91e849e7e393e8f249820e5617498436b31521fe38968a84f
