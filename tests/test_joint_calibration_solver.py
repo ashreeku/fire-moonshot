@@ -62,6 +62,8 @@ class JointCalibrationSolverTests(unittest.TestCase):
             self.path, self.cameras, delta_center=self.delta, search_radius=0,
             search_step=.2, sample_count=240, focal_sigma=0,
         )
+        self.assertEqual(result['delta_s'], self.delta)
+        self.assertEqual(result['diagnostics']['shared_clock_delta_std_s_local'], 0.0)
         for estimated, supplied in zip(result['cameras'], self.cameras):
             expected = 0.5 * (supplied.K[0, 0] + supplied.K[1, 1])
             self.assertEqual(estimated['fx'], expected)
