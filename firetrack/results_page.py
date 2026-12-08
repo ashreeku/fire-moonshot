@@ -7,6 +7,7 @@ RESULTS_HTML = b"""<!doctype html>
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FireTrack \xc2\xb7 Results</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2c1 3.5-2 4.8-2 7.5C10 11.4 11 12.5 11 12.5S9 12 8.2 10.4C7 12 6.5 13.6 6.5 15.2 6.5 18.9 9 21.5 12 21.5s5.5-2.6 5.5-6.3c0-3.6-2.4-5.5-3.7-8.2C12.9 5.3 13 3.4 12 2Z' fill='%23CFB991'/%3E%3Cpath d='M12 21.5c1.7 0 3-1.4 3-3.2 0-1.9-1.4-2.8-2-4.3-.7 1-1.6 1.6-1.6 2.9 0 .8.5 1.4.5 1.4s-1-.4-1.4-1.4c-.5.7-.8 1.5-.8 2.4 0 1.8 1.1 2.2 2.3 2.2Z' fill='white'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@600;700&family=IBM+Plex+Mono:wght@400;500&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
