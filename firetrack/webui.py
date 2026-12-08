@@ -883,7 +883,7 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
     classifier = ClassificationService(cfg.triangulation_root, cfg.classification_root)
     classifier.preload()
     clicks = _ClicksRegistry(cfg)
-    result_frames = FrameCache()
+    result_frames = FrameCache(max_videos=4)
 
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status: int, ctype: str, payload: bytes) -> None:
@@ -1506,7 +1506,7 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
                 nonlocal result_frames
                 clicks.discard_calibration()
                 clear_calibration(cfg)
-                result_frames = FrameCache()
+                result_frames = FrameCache(max_videos=4)
 
             if not runner.start("upload:clear-calibration", run):
                 self._json(409, {"error": "a job is already running"})

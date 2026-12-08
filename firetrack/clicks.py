@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -61,22 +62,25 @@ def build_manifest_from_videos(videos, clicks_json: Path) -> list[dict]:
 
 
 class FrameCache:
-    def __init__(self) -> None:
+    def __init__(self, max_videos: int = 1) -> None:
+        if max_videos < 1:
+            raise ValueError("max_videos must be positive")
         self._lock = threading.Lock()
-        self._path: str | None = None
-        self._cap: cv2.VideoCapture | None = None
+        self._max_videos = max_videos
+        self._caps: OrderedDict[str, cv2.VideoCapture] = OrderedDict()
 
     def read(self, video_path: str, frame_index: int) -> bytes | None:
         with self._lock:
-            if self._path != video_path:
-                if self._cap is not None:
-                    self._cap.release()
-                self._cap = cv2.VideoCapture(video_path)
-                self._path = video_path
-            cap = self._cap
-            if cap is None or not cap.isOpened():
-                self._path = None  # don't cache a failed open; retry next time
+            cap = self._caps.pop(video_path, None)
+            if cap is None:
+                cap = cv2.VideoCapture(video_path)
+            if not cap.isOpened():
+                cap.release()
                 return None
+            self._caps[video_path] = cap
+            if len(self._caps) > self._max_videos:
+                _, old = self._caps.popitem(last=False)
+                old.release()
             cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, frame_index))
             ok, frame = cap.read()
             if not ok:
