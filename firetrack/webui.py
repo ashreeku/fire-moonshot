@@ -889,16 +889,21 @@ def _upload_triangulate_fn(cfg: WebConfig):
 
 def _upload_calibrate_fn(cfg: WebConfig):
     def run() -> None:
+        from .joint_calibration_solver import LagSearchBoundaryError
+
         log_path = _best_calibration_log_path(cfg)
         if log_path is None:
             raise RuntimeError("No flight_reference.csv overlaps the calibration clips. Check the upload and UTC metadata.")
         print(f"Using calibration flight log: {log_path}")
-        calibrate_from_log(
-            log_path=log_path,
-            run_root=cfg.uploads_root,
-            detections_root=cfg.detections_root,
-            out_json=cfg.uploads_calibration_json,
-        )
+        kwargs = dict(log_path=log_path, run_root=cfg.uploads_root,
+                      detections_root=cfg.detections_root, out_json=cfg.uploads_calibration_json)
+        try:
+            calibrate_from_log(**kwargs)
+        except RuntimeError as exc:
+            if not isinstance(exc.__cause__, LagSearchBoundaryError):
+                raise
+            print("Shared lag reached the initial search boundary; retrying with a +/-4s window.", flush=True)
+            calibrate_from_log(**kwargs, offset_search_radius_s=4.0)
         try:
             snapshot_calibration_as_tracking(cfg)
         except Exception as exc:

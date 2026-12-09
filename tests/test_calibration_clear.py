@@ -4,7 +4,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from firetrack.clicks import ClicksService
-from firetrack.webui import WebConfig, _ClicksRegistry, clear_calibration, serve_webui
+from firetrack.joint_calibration_solver import LagSearchBoundaryError
+from firetrack.webui import WebConfig, _ClicksRegistry, _upload_calibrate_fn, clear_calibration, serve_webui
 
 
 class ClearCalibrationTests(unittest.TestCase):
@@ -96,6 +97,24 @@ class ClearCalibrationTests(unittest.TestCase):
             self.assertEqual(label, "upload:clear-calibration")
             job()
             self.assertFalse(kept.exists())
+
+    def test_calibration_retries_only_when_lag_hits_boundary(self):
+        boundary = LagSearchBoundaryError("Shared camera/log lag reached the search boundary.")
+        failed_fit = RuntimeError("Calibration not saved")
+        failed_fit.__cause__ = boundary
+        with patch("firetrack.webui._best_calibration_log_path", return_value=Path("flight_reference.csv")), \
+                patch("firetrack.webui.snapshot_calibration_as_tracking") as snapshot:
+            with patch("firetrack.webui.calibrate_from_log", side_effect=[failed_fit, None]) as fit:
+                _upload_calibrate_fn(self.cfg)()
+            self.assertEqual(fit.call_count, 2)
+            self.assertNotIn("offset_search_radius_s", fit.call_args_list[0].kwargs)
+            self.assertEqual(fit.call_args_list[1].kwargs["offset_search_radius_s"], 4.0)
+            snapshot.assert_called_once_with(self.cfg)
+
+            with patch("firetrack.webui.calibrate_from_log", side_effect=RuntimeError("bad detections")) as fit:
+                with self.assertRaisesRegex(RuntimeError, "bad detections"):
+                    _upload_calibrate_fn(self.cfg)()
+            fit.assert_called_once()
 
 
 if __name__ == "__main__":
