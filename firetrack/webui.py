@@ -26,6 +26,7 @@ from urllib.parse import parse_qs, urlparse
 from .clicks import HTML_PAGE as CLICKS_HTML, ClicksService, FrameCache, click_status
 from .calibrate_logs import calibrate_from_log, summarize_log_and_run
 from .classification import ClassificationService
+from .detection_export import build_detection_zip
 from .dashboard import DASHBOARD_HTML
 from .detect import VideoSpec, load_clicks, output_paths, run_detection_on_specs
 from . import results as results_api
@@ -936,6 +937,9 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
             if route == "/api/trajectory/download":
                 self._serve_trajectory_download(parse_qs(parsed.query))
                 return
+            if route == "/api/detections/download":
+                self._serve_detection_download(parse_qs(parsed.query))
+                return
             if route == "/api/result-frame":
                 self._serve_result_frame(parse_qs(parsed.query))
                 return
@@ -1016,6 +1020,42 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
             self.send_response(200)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def _serve_detection_download(self, query: dict) -> None:
+            bucket = query.get("bucket", [""])[0]
+            if bucket not in ("calibration", "tracking"):
+                self._send(400, "text/plain", b"bad detection scope")
+                return
+            if runner.is_running:
+                self._send(409, "text/plain", b"wait for the current job to finish")
+                return
+            if bucket == "tracking":
+                requested = query.get("run", [""])[0]
+                if not requested:
+                    self._send(400, "text/plain", b"select a tracking run")
+                    return
+                run = safe_stem(requested)
+                clips_root = _tracking_root(cfg, run)
+                detections_root = cfg.detections_root / _tracking_prefix(cfg, run)
+                filename = f"{run}_detections.zip"
+            else:
+                clips_root = cfg.uploads_root
+                detections_root = cfg.detections_root / "uploads"
+                filename = "calibration_detections.zip"
+            try:
+                data = build_detection_zip(clips_root, detections_root)
+            except (FileNotFoundError, OSError):
+                self._send(404, "text/plain", b"detections not found")
+                return
+            except (ValueError, KeyError, zipfile.BadZipFile):
+                self._send(409, "text/plain", b"detections or clip metadata are invalid")
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)

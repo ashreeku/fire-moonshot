@@ -319,6 +319,7 @@ body.no-mocap{
             <div class="workflow-utilities">
               <div class="utility-links">
                 <button id="cal-download" onclick="downloadCalibrationJson()" data-keep disabled>Download calibration JSON</button>
+                <button id="cal-download-detections" onclick="downloadDetections('calibration')" disabled>Download detections</button>
                 <button type="button" onclick="window.open('/results?mode=nomocap&amp;scope=calibration&amp;run=Calibration%20Flight','_blank','noopener')" data-keep>Review calibration detections</button>
                 <details class="camera-repair">
                   <summary>Reprocess camera</summary>
@@ -355,16 +356,19 @@ body.no-mocap{
               <button id="btn-up-classify" onclick="runFor('classify','tracking')" data-st="classify">@CLS Classify</button>
             </div>
             <div class="workflow-utilities">
-              <details class="camera-repair">
-                <summary>Reprocess camera</summary>
-                <div class="actions">
-                  <label for="repair-camera">Camera</label>
-                  <select id="repair-camera" onchange="updateCameraRepair()" disabled></select>
-                  <button id="clear-camera-outputs" class="danger" onclick="runCameraAction('clear-outputs')" disabled>Clear camera outputs</button>
-                  <button id="annotate-camera" onclick="annotate('tracking',document.getElementById('repair-camera').value)" disabled>Annotate camera</button>
-                  <button id="detect-camera" onclick="runCameraAction('detect')" disabled>Detect camera</button>
-                </div>
-              </details>
+              <div class="utility-links">
+                <button id="tracking-download-detections" onclick="downloadDetections('tracking')" disabled>Download detections</button>
+                <details class="camera-repair">
+                  <summary>Reprocess camera</summary>
+                  <div class="actions">
+                    <label for="repair-camera">Camera</label>
+                    <select id="repair-camera" onchange="updateCameraRepair()" disabled></select>
+                    <button id="clear-camera-outputs" class="danger" onclick="runCameraAction('clear-outputs')" disabled>Clear camera outputs</button>
+                    <button id="annotate-camera" onclick="annotate('tracking',document.getElementById('repair-camera').value)" disabled>Annotate camera</button>
+                    <button id="detect-camera" onclick="runCameraAction('detect')" disabled>Detect camera</button>
+                  </div>
+                </details>
+              </div>
               <button id="clear-tracking-outputs" class="danger" onclick="clearTrackingOutputs()" disabled>Clear outputs</button>
             </div>
           </section>
@@ -646,10 +650,12 @@ async function refresh(){
  }
  document.getElementById('cal-download').disabled=!cal.present;
  document.getElementById('flight-csv-upload').disabled=running;
+ document.getElementById('cal-download-detections').disabled=running||!(s.uploads||[]).some(v=>v.has_detection);
  document.getElementById('clear-calibration').disabled=running||clearingCalibration;
  const logState=document.getElementById('cal-log-state');
  if(logState){logState.textContent=(s.calibration_log&&s.calibration_log.present)?'flight CSV loaded':'no flight CSV loaded';}
  const detUp=(s.tracking_uploads||[]).filter(v=>v.has_detection).length;
+ document.getElementById('tracking-download-detections').disabled=running||!activeTrackingRun||detUp===0;
  const tri=document.getElementById('btn-up-tri');
  if(tri)tri.disabled=running||!cal.present||detUp<2;
  const classify=document.getElementById('btn-up-classify'),classification=s.classification||{};
@@ -743,6 +749,21 @@ async function downloadCalibrationJson(){
  a.remove();
  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
  flash('Downloaded camera intrinsics/extrinsics JSON.');
+}
+async function downloadDetections(scope){
+ const run=scope==='tracking'?activeTrackingRun:'';
+ if(scope==='tracking'&&!run)return;
+ const query=new URLSearchParams({bucket:scope});
+ if(run)query.set('run',run);
+ try{
+   const response=await fetch('/api/detections/download?'+query);
+   if(!response.ok){flash((await response.text())||'Could not download detections.');return;}
+   const blob=await response.blob();
+   const url=URL.createObjectURL(blob),a=document.createElement('a');
+   a.href=url;a.download=(run||'calibration')+'_detections.zip';
+   document.body.appendChild(a);a.click();a.remove();
+   setTimeout(()=>URL.revokeObjectURL(url),1000);
+ }catch(e){flash('Could not download detections.');}
 }
 async function pollLog(){polling=true;
  let r; try{ r=await(await fetch('/api/log?since='+since)).json(); }catch(e){ polling=false; return; }
