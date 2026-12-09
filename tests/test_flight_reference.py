@@ -1,9 +1,9 @@
 import hashlib
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
@@ -28,6 +28,8 @@ class FlightReferenceTests(unittest.TestCase):
         self.output.mkdir(parents=True)
         self.calibration = self.root / "calibration.json"
         self.calibration.write_text(json.dumps(CALIBRATION))
+        self.flight_csv = self.root / "flight_reference.csv"
+        self.flight_csv.write_text("initial CSV")
         self.track = FlightTrack(np.array([100.0, 100.5, 101.0]), np.array([[40, -86, 150], [40, -86, 151], [40, -86, 152]]), 0.01)
         self.epochs = np.array([100.0, 100.25, 100.5, 100.75, 101.0])
         ref = sample_track(self.track, self.epochs, FRAME)
@@ -40,9 +42,9 @@ class FlightReferenceTests(unittest.TestCase):
                  gt_drone=np.full_like(self.reconstruction, np.nan),
                  n_views=np.full(len(self.epochs), 3), reproj_errors_px=np.ones(len(self.epochs)))
 
-    def attach(self, paths=None):
+    def attach(self):
         with patch("firetrack.flight_reference.read_flight_track", return_value=self.track):
-            return attach_reference(self.output, paths or [Path("flight.BIN")], self.calibration)
+            return attach_reference(self.output, self.flight_csv, self.calibration)
 
     def test_coordinate_order_origin_and_absolute_altitude(self):
         points = to_calibration_frame(np.array([[40, -86, 150], [40.00001, -86, 151], [40, -85.99999, 152]]), FRAME)
@@ -93,7 +95,7 @@ class FlightReferenceTests(unittest.TestCase):
         self.reconstruction = sample_track(track, self.epochs-lag, FRAME)
         self.write_trajectory()
         with patch("firetrack.flight_reference.read_flight_track", return_value=track):
-            metadata = attach_reference(self.output, [Path("flight.BIN")], self.calibration)
+            metadata = attach_reference(self.output, self.flight_csv, self.calibration)
         self.assertEqual(calibration_clock_delta(calibration), lag)
         self.assertAlmostEqual(metadata["calibration_clock_delta_s"], lag)
         self.assertAlmostEqual(metadata["metrics"]["rmse_m"], 0.0)
@@ -108,12 +110,41 @@ class FlightReferenceTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             trajectory_file(self.root, "tracking_uploads/run1", "comparison")
 
+    def test_results_reject_legacy_or_changed_csv_reference(self):
+        self.attach()
+        trajectory = self.output / "trajectory.npz"
+        self.assertEqual(load_reference(trajectory, self.epochs, self.flight_csv)["flight_csv"], self.flight_csv.name)
+        self.flight_csv.write_text("replacement CSV")
+        self.assertIn("Flight CSV changed", load_reference(trajectory, self.epochs, self.flight_csv)["error"])
+        metadata_path = self.output / "flight_reference.json"
+        metadata = json.loads(metadata_path.read_text())
+        metadata.pop("flight_csv_sha256")
+        metadata_path.write_text(json.dumps(metadata))
+        self.assertIn("predates the CSV migration", load_reference(trajectory, self.epochs)["error"])
+
+    def test_results_loader_uses_current_flight_csv(self):
+        self.attach()
+        work = self.root / "work"
+        output = work / "triangulation/tracking_uploads/run1"
+        output.mkdir(parents=True)
+        for name in ("trajectory.npz", "flight_reference.json", "flight_reference.npz"):
+            shutil.copy2(self.output / name, output / name)
+        current_csv = work / "calibration_logs/flight_reference.csv"
+        current_csv.parent.mkdir()
+        shutil.copy2(self.flight_csv, current_csv)
+        result = load_trajectory(work / "triangulation", "tracking_uploads/run1")
+        self.assertEqual(result["reference"]["log"], "flight_reference.csv")
+        current_csv.write_text("another flight set")
+        result = load_trajectory(work / "triangulation", "tracking_uploads/run1")
+        self.assertIn("Flight CSV changed", result["reference"]["error"])
+
     def test_ambiguous_or_nonoverlapping_logs_are_rejected(self):
-        with self.assertRaisesRegex(ValueError, "Multiple flight logs"):
-            self.attach([Path("one.BIN"), Path("two.BIN")])
+        with patch("firetrack.flight_reference.read_flight_track", side_effect=ValueError("Multiple flights overlap")):
+            with self.assertRaisesRegex(ValueError, "Multiple flights overlap"):
+                attach_reference(self.output, Path("flight.csv"), self.calibration)
         shifted = FlightTrack(self.track.epochs + 100, self.track.lat_lon_alt, 0)
-        with patch("firetrack.flight_reference.read_flight_track", return_value=shifted), self.assertRaisesRegex(ValueError, "No flight log overlaps"):
-            attach_reference(self.output, [Path("other.BIN")], self.calibration)
+        with patch("firetrack.flight_reference.read_flight_track", return_value=shifted), self.assertRaisesRegex(ValueError, "No continuous flight"):
+            attach_reference(self.output, Path("other.csv"), self.calibration)
         self.assertFalse((self.output / "flight_reference.npz").exists())
 
     def test_snapshot_wins_over_current_calibration_and_marks_calibration_overlap(self):
@@ -135,20 +166,60 @@ class FlightReferenceTests(unittest.TestCase):
         self.assertEqual(metrics["horizontal_rmse_m"], 3)
         self.assertEqual(metrics["vertical_rmse_m"], 4)
 
-    def test_gps_time_is_converted_to_utc(self):
-        def message(kind, **fields):
-            return SimpleNamespace(get_type=lambda: kind, **fields)
-        messages = iter([
-            message("GPS", TimeUS=1000000, GWk=2433, GMS=507000000, Status=3, I=0),
-            message("POS", TimeUS=1000000, Lat=40, Lng=-86, Alt=150),
-            message("GPS", TimeUS=2000000, GWk=2433, GMS=507001000, Status=3, I=0),
-            message("POS", TimeUS=2000000, Lat=40, Lng=-86, Alt=151),
-        ])
-        reader = SimpleNamespace(recv_match=lambda **kwargs: next(messages, None), close=lambda: None)
-        with patch("pymavlink.DFReader.DFReader_binary", return_value=reader):
-            track = read_flight_track(Path("flight.BIN"))
-        expected = 315964800 + 2433 * 604800 + 507000 - 18
-        np.testing.assert_array_equal(track.epochs, [expected, expected + 1])
+    def test_standard_csv_selects_one_source_by_time(self):
+        path = self.root / "flight_reference.csv"
+        base = 1_790_000_000_000_000
+        path.write_text(
+            "utc_time_us,boot_time_us,lat_deg,lon_deg,alt_amsl_m,source_log,clock_spread_us\n"
+            + f"{base},1000000,40,-86,150,first.BIN,1000\n"
+            + f"{base+500000},1500000,40,-86,151,first.BIN,1000\n"
+            + f"{base+10000000},1000000,40,-86,152,second.ulg,\n"
+            + f"{base+10500000},1500000,40,-86,153,second.ulg,\n"
+        )
+        first = read_flight_track(path, window=(base / 1e6, base / 1e6 + 0.6))
+        self.assertEqual(first.source_log, "first.BIN")
+        self.assertAlmostEqual(first.clock_spread_s, 0.001)
+        np.testing.assert_array_equal(first.lat_lon_alt[:, 2], [150, 151])
+        second = read_flight_track(path, window=(base / 1e6 + 10, base / 1e6 + 10.6))
+        self.assertEqual(second.source_log, "second.ulg")
+        self.assertIsNone(second.clock_spread_s)
+        with self.assertRaisesRegex(ValueError, "Multiple flights overlap"):
+            read_flight_track(path, window=(base / 1e6, base / 1e6 + 11))
+        with self.assertRaisesRegex(ValueError, "No continuous flight overlaps"):
+            read_flight_track(path, window=(base / 1e6 + 4, base / 1e6 + 5))
+
+    def test_standard_csv_rejects_invalid_or_ambiguous_rows(self):
+        path = self.root / "flight_reference.csv"
+        with self.assertRaisesRegex(ValueError, "expected columns"):
+            path.write_text("utc_time_us,lat_deg\n1,40\n")
+            read_flight_track(path)
+        path.write_text(
+            "utc_time_us,boot_time_us,lat_deg,lon_deg,alt_amsl_m,source_log,clock_spread_us\n"
+            "1790000000000000,1000000,40,-86,150,a.ulg,0\n"
+            "1790000000500000,1500000,40,-86,151,b.ulg,0\n"
+            "1790000001000000,2000000,40,-86,152,a.ulg,0\n"
+            "1790000001500000,2500000,40,-86,153,b.ulg,0\n"
+        )
+        with self.assertRaisesRegex(ValueError, "Multiple flights overlap"):
+            read_flight_track(path, window=(1790000000.25, 1790000001.25))
+        with self.assertRaisesRegex(ValueError, "standardized flight CSV"):
+            read_flight_track(Path("flight.BIN"))
+
+    def test_same_source_position_gap_is_retained_not_interpolated(self):
+        path = self.root / "flight_reference.csv"
+        base = 1_790_000_000_000_000
+        path.write_text(
+            "utc_time_us,boot_time_us,lat_deg,lon_deg,alt_amsl_m,source_log,clock_spread_us\n"
+            + f"{base},1000000,40,-86,150,flight.ulg,0\n"
+            + f"{base+500000},1500000,40,-86,151,flight.ulg,0\n"
+            + f"{base+3000000},4000000,40,-86,152,flight.ulg,0\n"
+            + f"{base+3500000},4500000,40,-86,153,flight.ulg,0\n"
+        )
+        track = read_flight_track(path, window=(base / 1e6, base / 1e6 + 4))
+        self.assertEqual(len(track.epochs), 4)
+        points = sample_track(track, np.array([base / 1e6 + 0.25, base / 1e6 + 2]), FRAME)
+        self.assertTrue(np.isfinite(points[0]).all())
+        self.assertTrue(np.isnan(points[1]).all())
 
 
 if __name__ == "__main__":

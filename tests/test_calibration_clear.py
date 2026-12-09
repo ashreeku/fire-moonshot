@@ -24,15 +24,15 @@ class ClearCalibrationTests(unittest.TestCase):
         removed = [self.make_file("work/" + name) for name in (
             "uploads/cam1/video.mp4", "uploads/cam1/metadata.json",
             "uploads/cam1/camera.json", "uploads/cam1/gps.csv", "uploads/cam1/imu.csv",
-            "uploads/manifest.json", "calibration_logs/one.BIN",
-            "calibration_logs/two.bin", "uploads_clicks.json", "uploads_calibration.json",
+            "uploads/manifest.json", "calibration_logs/flight_reference.csv",
+            "uploads_clicks.json", "uploads_calibration.json",
             "detections/uploads/cam1/centroids.npz", "triangulation/uploads/trajectory.npz",
         )]
         preserved = [self.make_file(name) for name in (
             "original/calibration.zip", "work/webui_state.json",
             "work/tracking_uploads/run1/cam1/video.mp4",
             "work/actual_uploads/run1/cam1/video.mp4", "work/tracking_uploads_run1_clicks.json",
-            "work/tracking_logs/run1/log.BIN", "work/detections/tracking_uploads/run1/centroids.npz",
+            "work/detections/tracking_uploads/run1/centroids.npz",
             "work/triangulation/tracking_uploads/run1/summary.json",
             "work/triangulation/actual_uploads/run1/flight_reference.json",
             "work/dataset_uploads/run1/video.mp4", "work/formatted/run1/video.mp4",

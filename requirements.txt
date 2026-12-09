@@ -2,7 +2,6 @@ casadi>=3.6
 numpy>=1.26
 opencv-python-headless>=4.9
 scipy>=1.10
-pymavlink>=2.4
 torch>=2.6
 sam3==0.1.2
 huggingface-hub>=0.30,<1.0

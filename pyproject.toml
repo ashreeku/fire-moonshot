@@ -12,7 +12,6 @@ dependencies = [
   "casadi>=3.6",
   "numpy>=1.26",
   "opencv-python-headless>=4.9",
-  "pymavlink>=2.4",
   "scipy>=1.10",
   "torch>=2.6",
   "sam3==0.1.2",

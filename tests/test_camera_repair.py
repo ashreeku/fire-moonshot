@@ -24,7 +24,7 @@ class CameraRepairTests(unittest.TestCase):
         for name in ('triangulation/tracking_uploads/run1/trajectory.npz',
                      'triangulation/tracking_uploads/run1/flight_reference.json',
                      'triangulation/uploads/trajectory.npz', 'uploads_calibration.json',
-                     'calibration_logs/flight.BIN', 'webui_state.json',
+                     'calibration_logs/flight_reference.csv', 'webui_state.json',
                      'detections/mocap_raw/run1/cam3/centroids.npz', 'original_calibration.json'):
             self.make_file(name)
         rows = [{'label': c, 'click_x': 10, 'click_y': 20, 'click_frame': 0, 'approved': True}

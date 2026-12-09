@@ -324,7 +324,7 @@ async function loadTri(dir,version=runVersion){
      const metrics=reference.metrics;
      const error=metrics.rmse_m==null?'No comparable reconstructed positions':`RMSE vs reference: ${metrics.rmse_m.toFixed(2)} m; median: ${metrics.median_error_m.toFixed(2)} m`;
      info.textContent=`${reference.log}: ${metrics.n_reference}/${data.n_frames} frames covered; ${metrics.n_compared} compared. ${error}. `+(reference.warnings||[]).join(' ');
-     info.title=`${reference.position_source}. ${reference.time_basis}. Horizontal RMSE: ${metrics.horizontal_rmse_m?.toFixed(3)??'n/a'} m. Vertical RMSE: ${metrics.vertical_rmse_m?.toFixed(3)??'n/a'} m.`;
+     info.title=`${reference.position_source}. Source flight: ${reference.source_log||'unknown'}. ${reference.time_basis}. Horizontal RMSE: ${metrics.horizontal_rmse_m?.toFixed(3)??'n/a'} m. Vertical RMSE: ${metrics.vertical_rmse_m?.toFixed(3)??'n/a'} m.`;
    }else{info.textContent=reference?.error||'No flight-log reference loaded.';}
  }
 }

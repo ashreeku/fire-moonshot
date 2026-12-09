@@ -25,7 +25,8 @@ class DroneTrack:
     points_world: np.ndarray
     frame_name: dict
     gps_epoch_s: np.ndarray
-    clock_spread_s: float = 0.0
+    clock_spread_s: float | None = 0.0
+    source_log: str = ""
 
 
 @dataclass(frozen=True)
@@ -60,14 +61,14 @@ def _manifest_row(folder: Path) -> dict | None:
     return None
 
 
-def load_drone_track(log_path: Path) -> DroneTrack:
-    """Use the same fused POS, GPS-to-UTC conversion, and ENU frame as Results."""
-    track = read_flight_track(log_path)
+def load_drone_track(log_path: Path, *, window: tuple[float, float] | None = None) -> DroneTrack:
+    """Use the same standardized flight CSV and ENU frame as Results."""
+    track = read_flight_track(log_path, window=window) if window else read_flight_track(log_path)
     origin = track.lat_lon_alt[0]
     frame = {"axes": "ENU", "origin_lat_deg": float(origin[0]),
              "origin_lon_deg": float(origin[1]), "altitude_reference": "AMSL"}
     return DroneTrack(track.epochs, to_calibration_frame(track.lat_lon_alt, frame),
-                      frame, track.epochs, track.clock_spread_s)
+                      frame, track.epochs, track.clock_spread_s, track.source_log)
 
 
 def _camera_json_to_intrinsics(path: Path) -> tuple[np.ndarray, np.ndarray, tuple[int, int], int]:
@@ -196,9 +197,6 @@ def _find_centroids(detections_root: Path, run_name: str, camera_name: str) -> P
 
 
 def summarize_log_and_run(log_path: Path, run_root: Path) -> dict:
-    track = load_drone_track(log_path)
-    log_start = float(track.epoch_s[0])
-    log_end = float(track.epoch_s[-1])
     cameras = []
     for metadata in sorted(run_root.glob("*/metadata.json")):
         if not (metadata.parent / "video.mp4").exists():
@@ -213,15 +211,25 @@ def summarize_log_and_run(log_path: Path, run_root: Path) -> dict:
                     end = start + cap.get(cv2.CAP_PROP_FRAME_COUNT) / fps
             finally:
                 cap.release()
-        overlap = max(0.0, min(log_end, end) - max(log_start, start))
         cameras.append({
             "camera": metadata.parent.name,
             "camera_start_utc": _iso(start),
             "camera_end_utc": _iso(end),
-            "overlap_s": overlap,
+            "start_epoch_s": start,
+            "end_epoch_s": end,
         })
+    if not cameras:
+        raise ValueError("No calibration clips with timestamp metadata were found.")
+    track = load_drone_track(log_path, window=(min(c["start_epoch_s"] for c in cameras),
+                                               max(c["end_epoch_s"] for c in cameras)))
+    log_start = float(track.epoch_s[0])
+    log_end = float(track.epoch_s[-1])
+    for camera in cameras:
+        camera["overlap_s"] = max(0.0, min(log_end, camera.pop("end_epoch_s")) -
+                                   max(log_start, camera.pop("start_epoch_s")))
     return {
         "log": str(log_path),
+        "source_log": track.source_log,
         "run": str(run_root),
         "track_frame": track.frame_name,
         "log_start_utc": _iso(log_start),
@@ -263,8 +271,6 @@ def calibrate_from_log(
     from .calibration_priors import load_priors
     from .joint_calibration_solver import JointCamera, fit_joint_calibration
 
-    track = load_drone_track(log_path)
-    path = SplinePath(track.epoch_s, track.points_world, smoothing_m=smoothing_m)
     clips = load_camera_clips(run_root, detections_root)
     if len(clips) < 2:
         raise RuntimeError("Joint calibration needs at least two cameras.")
@@ -273,6 +279,10 @@ def calibrate_from_log(
     if missing_detections:
         raise RuntimeError("Calibration not saved: all cameras must have detections; missing " +
                            ", ".join(missing_detections) + ". Run Detect first.")
+    window = (min(clip.start_epoch_s for clip in clips),
+              max(clip.start_epoch_s + len(clip.centroids) / clip.fps for clip in clips))
+    track = load_drone_track(log_path, window=window)
+    path = SplinePath(track.epoch_s, track.points_world, smoothing_m=smoothing_m)
     joint_cameras = []
     for clip in clips:
         assert clip.centroids is not None and clip.fps is not None and clip.width is not None and clip.height is not None
@@ -316,6 +326,7 @@ def calibrate_from_log(
             warnings_out.append("Legacy factory intrinsics initialized focal length and fixed distortion; verify the capture mode assumptions.")
         source = {
             "method": diagnostics["method"], "log": str(log_path), "run": str(run_root),
+            "source_log": track.source_log,
             "world_frame": track.frame_name,
             "time_offset_s": 0.0,
             "calibration_clock_delta_s": delta,

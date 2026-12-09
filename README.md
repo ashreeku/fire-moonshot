@@ -40,8 +40,23 @@ FireTrack supports two main workflows:
 
 - **Dataset mode:** upload a structured multi-camera run with mocap files for
   calibration-backed 3D output and validation.
-- **Upload videos mode:** upload arbitrary camera clips and provide camera
-  intrinsics/extrinsics manually for mocap-free 3D triangulation.
+- **No-mocap mode:** upload synchronized calibration clips with camera intrinsics,
+  metadata, and one preprocessed `flight_reference.csv`; detect the drone and
+  calibrate the cameras. Upload tracking runs separately to detect, triangulate,
+  and classify trajectories using the saved camera calibration.
+
+The flight CSV is prepared outside the app from ArduPilot or PX4 logs. Put it at
+the top level of the calibration ZIP as `flight_reference.csv`. It may cover
+multiple flights and must contain these columns (UTC and boot times are in
+microseconds; altitude is meters AMSL):
+
+```text
+utc_time_us,boot_time_us,lat_deg,lon_deg,alt_amsl_m,source_log,clock_spread_us
+```
+
+`clock_spread_us` may be blank when the source log has only one GPS time fix.
+The app selects one continuous flight by camera timestamps and rejects ambiguous
+overlaps; tracking does not require a flight CSV for reconstruction.
 
 At minimum, 2D detection requires videos and click annotations. 3D
 triangulation requires at least two calibrated static cameras.

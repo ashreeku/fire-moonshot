@@ -32,7 +32,7 @@ from . import results as results_api
 from .results_page import RESULTS_HTML
 from .format_527 import normalize_dataset, probe
 from .jobs import JobRunner
-from .flight_reference import attach_reference
+from .flight_reference import attach_reference, flight_segments
 from .sources import (
     TRACKING_UPLOAD_SUBDIR,
     LEGACY_TRACKING_UPLOAD_SUBDIR,
@@ -138,6 +138,10 @@ class WebConfig:
         return self.work_root / "calibration_logs"
 
     @property
+    def flight_csv(self) -> Path:
+        return self.calibration_logs_root / "flight_reference.csv"
+
+    @property
     def classification_root(self) -> Path:
         return self.work_root / "classification"
 
@@ -238,6 +242,32 @@ def normalize_nomocap_videos(root: Path) -> list[dict]:
     if manifest:
         manifest_path.write_text(json.dumps(manifest, indent=2))
     return manifest
+
+
+def store_flight_csv(cfg: WebConfig, source, length: int | None = None) -> int:
+    """Validate a preprocessed CSV before replacing the active flight catalog."""
+    cfg.calibration_logs_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=cfg.calibration_logs_root, suffix=".csv", delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            if length is None:
+                shutil.copyfileobj(source, handle, length=UPLOAD_CHUNK)
+            else:
+                while length > 0:
+                    chunk = source.read(min(UPLOAD_CHUNK, length))
+                    if not chunk:
+                        raise ValueError("incomplete flight CSV upload")
+                    handle.write(chunk)
+                    length -= len(chunk)
+        except Exception:
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        segments = flight_segments(temporary)
+        temporary.replace(cfg.flight_csv)
+        return len(segments)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def _has_detection(cfg: WebConfig, spec: VideoSpec) -> bool:
@@ -406,15 +436,12 @@ def _count_done(items: list[dict]) -> int:
 def _calibration_summary(cfg: WebConfig, uploads: list[dict]) -> dict:
     clicks = _safe_click_status(cfg.uploads_clicks_json)
     calibration = _calibration_status(cfg.uploads_calibration_json)
-    logs = []
-    if cfg.calibration_logs_root.exists():
-        logs = sorted(cfg.calibration_logs_root.glob("*.BIN")) + sorted(cfg.calibration_logs_root.glob("*.bin"))
     return {
         "clips": len(uploads),
         "indexed": (cfg.uploads_root / "manifest.json").exists(),
         "detections": _count_done(uploads),
         "annotations": clicks,
-        "logs": len(logs),
+        "logs": int(cfg.flight_csv.is_file()),
         "calibrated": calibration.get("present", False),
         "cameras": calibration.get("n_cameras", 0),
     }
@@ -454,32 +481,15 @@ def _calibration_log_status(cfg: WebConfig) -> dict:
 
 
 def _calibration_log_path(cfg: WebConfig) -> Path | None:
-    if not cfg.calibration_logs_root.exists():
-        return None
-    logs = sorted(cfg.calibration_logs_root.glob("*.BIN")) + sorted(cfg.calibration_logs_root.glob("*.bin"))
-    return logs[0] if logs else None
+    return cfg.flight_csv if cfg.flight_csv.is_file() else None
 
 
 def _best_calibration_log_path(cfg: WebConfig) -> Path | None:
-    """Select a unique overlapping log; never guess between tracked drones."""
-    if not cfg.calibration_logs_root.exists():
+    """Require one continuous CSV flight overlapping the calibration clips."""
+    if not cfg.flight_csv.is_file():
         return None
-    logs = sorted(cfg.calibration_logs_root.glob("*.BIN")) + sorted(cfg.calibration_logs_root.glob("*.bin"))
-    if not logs:
-        return None
-    candidates = []
-    for log in logs:
-        try:
-            summary = summarize_log_and_run(log, cfg.uploads_root)
-        except Exception as exc:
-            print(f"Skipping calibration log {log.name}: {exc}")
-            continue
-        overlap = sum(float(cam.get("overlap_s", 0.0)) for cam in summary.get("cameras", []))
-        if overlap > 0:
-            candidates.append(log)
-    if len(candidates) > 1:
-        raise ValueError("Multiple uploaded flight logs overlap calibration. Use calibrate-from-log --log to explicitly select the tracked drone's log.")
-    return candidates[0] if candidates else None
+    summary = summarize_log_and_run(cfg.flight_csv, cfg.uploads_root)
+    return cfg.flight_csv if any(cam.get("overlap_s", 0) > 0 for cam in summary["cameras"]) else None
 
 
 def load_calibration_store(path: Path) -> dict:
@@ -762,7 +772,7 @@ def _upload_calibrate_fn(cfg: WebConfig):
     def run() -> None:
         log_path = _best_calibration_log_path(cfg)
         if log_path is None:
-            raise RuntimeError("No usable calibration .BIN log overlaps the camera timestamps. Check calibration upload and UTC metadata.")
+            raise RuntimeError("No flight_reference.csv overlaps the calibration clips. Check the upload and UTC metadata.")
         print(f"Using calibration flight log: {log_path}")
         calibrate_from_log(
             log_path=log_path,
@@ -782,16 +792,9 @@ def _tracking_reference(cfg: WebConfig, tracking_run: str) -> None:
     try:
         for path in sidecars:
             path.unlink(missing_ok=True)
-        logs = sorted(p for p in cfg.calibration_logs_root.glob("*")
-                      if p.is_file() and p.suffix.lower() == ".bin")
-        # Keep older runs usable when their logs were uploaded separately.
-        if not logs:
-            root = cfg.work_root / "tracking_logs" / tracking_run
-            logs = sorted(p for p in root.glob("*")
-                          if p.is_file() and p.suffix.lower() == ".bin")
-        if not logs:
-            raise ValueError("No stored flight logs. Include .BIN logs in the calibration ZIP for reference comparison.")
-        attach_reference(target, logs, cfg.uploads_calibration_json)
+        if not cfg.flight_csv.is_file():
+            raise ValueError("No flight_reference.csv stored. Include it in the calibration ZIP for reference comparison.")
+        attach_reference(target, cfg.flight_csv, cfg.uploads_calibration_json)
     except Exception as exc:
         # Comparison is optional: its failure must not invalidate triangulation.
         message = f"Flight-log reference unavailable: {exc}"
@@ -1083,12 +1086,6 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
             if route in ("/api/calibration/camera/clear-outputs", "/api/calibration/camera/detect"):
                 self._handle_camera_action(self._read_json(), route.rsplit("/", 1)[-1], "upload")
                 return
-            if route == "/api/tracking-run/reference-log":
-                self._handle_reference_log(parse_qs(parsed.query))
-                return
-            if route == "/api/tracking-run/reference":
-                self._handle_reference(self._read_json())
-                return
             if route == "/api/calibration":
                 self._handle_calibration()
                 return
@@ -1186,26 +1183,20 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
             self._json(200, {"label": stem, "run": tracking_run if bucket == "tracking" else None})
 
         def _handle_calibration_log(self, query: dict) -> None:
-            name = query.get("name", ["calibration.BIN"])[0]
-            if not name.lower().endswith(".bin"):
-                self._json(400, {"error": "upload a .BIN file"})
+            name = query.get("name", ["flight_reference.csv"])[0]
+            if not name.lower().endswith(".csv"):
+                self._json(400, {"error": "upload a standardized flight CSV"})
                 return
             remaining = int(self.headers.get("Content-Length", "0"))
             if remaining <= 0:
                 self._json(400, {"error": "empty upload"})
                 return
-            cfg.calibration_logs_root.mkdir(parents=True, exist_ok=True)
-            for old in list(cfg.calibration_logs_root.glob("*.BIN")) + list(cfg.calibration_logs_root.glob("*.bin")):
-                old.unlink(missing_ok=True)
-            dest = cfg.calibration_logs_root / (safe_stem(name) + ".BIN")
-            with dest.open("wb") as fh:
-                while remaining > 0:
-                    chunk = self.rfile.read(min(UPLOAD_CHUNK, remaining))
-                    if not chunk:
-                        break
-                    fh.write(chunk)
-                    remaining -= len(chunk)
-            self._json(200, {"path": str(dest)})
+            try:
+                count = store_flight_csv(cfg, self.rfile, remaining)
+            except (OSError, ValueError) as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, {"path": str(cfg.flight_csv), "flights": count})
 
         def _handle_dataset_upload_zip(self, query: dict) -> None:
             name = query.get("name", ["dataset.zip"])[0]
@@ -1272,14 +1263,20 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
             extracted = 0
             try:
                 with zipfile.ZipFile(tmp) as zf:
+                    flight_csvs = [info for info in zf.infolist()
+                                   if not info.is_dir() and Path(info.filename).name == "flight_reference.csv"]
+                    if bucket == "calibration" and len(flight_csvs) > 1:
+                        raise ValueError("Calibration ZIP must contain only one flight_reference.csv.")
                     for info in zf.infolist():
                         if info.is_dir():
                             continue
                         rel = nomocap_store_rel(info.filename)
                         if rel is None:
-                            if bucket == "calibration" and Path(info.filename).name.lower().endswith(".bin"):
-                                cfg.calibration_logs_root.mkdir(parents=True, exist_ok=True)
-                                dest = (cfg.calibration_logs_root / (safe_stem(Path(info.filename).name) + ".BIN")).resolve()
+                            if bucket == "calibration" and Path(info.filename).name == "flight_reference.csv":
+                                with zf.open(info) as src:
+                                    store_flight_csv(cfg, src)
+                                extracted += 1
+                                continue
                             else:
                                 continue
                         else:
@@ -1290,8 +1287,8 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
                         with zf.open(info) as src, dest.open("wb") as out:
                             shutil.copyfileobj(src, out, length=UPLOAD_CHUNK)
                         extracted += 1
-            except zipfile.BadZipFile:
-                self._json(400, {"error": "invalid zip file"})
+            except (zipfile.BadZipFile, ValueError) as exc:
+                self._json(400, {"error": str(exc)})
                 return
             finally:
                 tmp.unlink(missing_ok=True)
@@ -1328,14 +1325,20 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
             extracted = 0
             try:
                 with zipfile.ZipFile(tmp) as zf:
+                    flight_csvs = [info for info in zf.infolist()
+                                   if not info.is_dir() and Path(info.filename).name == "flight_reference.csv"]
+                    if bucket == "calibration" and len(flight_csvs) > 1:
+                        raise ValueError("Calibration ZIP must contain only one flight_reference.csv.")
                     for info in zf.infolist():
                         if info.is_dir():
                             continue
                         rel = nomocap_store_rel(info.filename)
                         if rel is None:
-                            if bucket == "calibration" and Path(info.filename).name.lower().endswith(".bin"):
-                                cfg.calibration_logs_root.mkdir(parents=True, exist_ok=True)
-                                dest = (cfg.calibration_logs_root / (safe_stem(Path(info.filename).name) + ".BIN")).resolve()
+                            if bucket == "calibration" and Path(info.filename).name == "flight_reference.csv":
+                                with zf.open(info) as src:
+                                    store_flight_csv(cfg, src)
+                                extracted += 1
+                                continue
                             else:
                                 continue
                         else:
@@ -1346,8 +1349,8 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
                         with zf.open(info) as src, dest.open("wb") as out:
                             shutil.copyfileobj(src, out, length=UPLOAD_CHUNK)
                         extracted += 1
-            except zipfile.BadZipFile:
-                self._json(400, {"error": "invalid zip file"})
+            except (zipfile.BadZipFile, ValueError) as exc:
+                self._json(400, {"error": str(exc)})
                 return
             finally:
                 tmp.unlink(missing_ok=True)
@@ -1386,64 +1389,6 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
                 return
             _set_selected_tracking_run(cfg, safe)
             self._json(200, {"selected_tracking_run": safe})
-
-        def _handle_reference_log(self, query: dict) -> None:
-            run = query.get("run", [""])[0]
-            name = query.get("name", [""])[0]
-            if run not in _tracking_runs(cfg) or safe_stem(run) != run or not name.lower().endswith(".bin"):
-                self._json(400, {"error": "Select a tracking run and an ArduPilot .BIN log."})
-                return
-            if runner.is_running:
-                self._json(409, {"error": "a job is already running"})
-                return
-            length = int(self.headers.get("Content-Length", "0"))
-            if length <= 0:
-                self._json(400, {"error": "empty flight log"})
-                return
-            root = cfg.work_root / "tracking_logs" / run
-            root.mkdir(parents=True, exist_ok=True)
-            filename = safe_stem(name) + ".BIN"
-            temp = None
-            try:
-                with tempfile.NamedTemporaryFile(dir=root, delete=False) as f:
-                    temp = Path(f.name)
-                    while length:
-                        chunk = self.rfile.read(min(length, UPLOAD_CHUNK))
-                        if not chunk:
-                            raise ValueError("incomplete flight-log upload")
-                        f.write(chunk)
-                        length -= len(chunk)
-                temp.replace(root / filename)
-            except (OSError, ValueError) as exc:
-                self._json(400, {"error": str(exc)})
-                return
-            finally:
-                if temp is not None:
-                    temp.unlink(missing_ok=True)
-            self._json(200, {"name": filename})
-
-        def _handle_reference(self, body: dict) -> None:
-            run = body.get("run")
-            names = body.get("logs")
-            if not isinstance(run, str) or run not in _tracking_runs(cfg) or safe_stem(run) != run:
-                self._json(400, {"error": "Select an existing tracking run."})
-                return
-            if not isinstance(names, list) or not names or any(not isinstance(n, str) or n != safe_stem(n) + ".BIN" for n in names):
-                self._json(400, {"error": "Upload the flight logs first."})
-                return
-            logs = [cfg.work_root / "tracking_logs" / run / name for name in set(names)]
-            if any(not p.is_file() for p in logs):
-                self._json(400, {"error": "A selected flight log is missing."})
-                return
-            target = cfg.triangulation_root / _tracking_prefix(cfg, run)
-            if not (target / "trajectory.npz").is_file():
-                self._json(400, {"error": "Triangulate this run before adding a flight-log reference."})
-                return
-            label = f"tracking:{run}:reference"
-            if not runner.start(label, lambda: attach_reference(target, logs, cfg.uploads_calibration_json)):
-                self._json(409, {"error": "a job is already running"})
-                return
-            self._json(202, {"started": label})
 
         def _handle_tracking_outputs_clear(self, body: dict) -> None:
             run = body.get("run") if isinstance(body, dict) else None

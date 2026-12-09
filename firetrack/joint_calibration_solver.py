@@ -2,7 +2,7 @@
 
 At synchronized camera times, detections are triangulated from every available
 camera. Camera poses and focal lengths are adjusted so those points agree both
-with the ArduPilot position spline and with the source pixels. CasADi supplies
+with the flight-position spline and with the source pixels. CasADi supplies
 the geometry Jacobian; SciPy supplies bounded robust nonlinear least squares.
 """
 from __future__ import annotations
