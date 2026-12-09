@@ -74,7 +74,7 @@ DATASET_FILE_NAMES = {
     "imu.csv",
     "rf_data.jsonl",
 }
-NOMOCAP_FILE_NAMES = {"video.mp4", "metadata.json", "camera.json", "gps.csv", "imu.csv", "rf_data.jsonl"}
+NOMOCAP_FILE_NAMES = {"video.mp4", "metadata.json", "camera.json", "camera.xml", "gps.csv", "imu.csv", "rf_data.jsonl"}
 
 
 @dataclass(frozen=True)

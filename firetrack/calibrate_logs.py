@@ -15,8 +15,16 @@ import cv2
 import numpy as np
 
 from .flight_reference import read_flight_track, to_calibration_frame
+from .qtm_xml import load_qtm_intrinsics
 
 DEFAULT_DIST = (0.0, 0.0, 0.0, 0.0, 0.0)
+QTM_XML_NAME = "camera.xml"
+# How a clip's intrinsics were supplied. Only "legacy" (Android factory values in
+# sensor coordinates) is mapped into the decoded video; the others must already
+# describe the decoded video pixels.
+LEGACY_INTRINSICS = "legacy"
+EXPLICIT_INTRINSICS = "camera.json"
+QTM_INTRINSICS = "qtm_xml"
 
 
 @dataclass(frozen=True)
@@ -38,6 +46,7 @@ class CameraClip:
     dist: np.ndarray
     source_resolution: tuple[int, int]
     sensor_orientation: int = 0
+    intrinsics_source: str = LEGACY_INTRINSICS
     centroids: np.ndarray | None = None
     fps: float | None = None
     width: int | None = None
@@ -108,6 +117,20 @@ def _camera_json_to_intrinsics(path: Path) -> tuple[np.ndarray, np.ndarray, tupl
     return K, dist, (width, height), sensor_orientation
 
 
+def _folder_intrinsics(folder: Path) -> tuple[np.ndarray, np.ndarray, tuple[int, int], int, str]:
+    """Intrinsics for one camera folder: QTM camera.xml if present, else camera.json."""
+    xml_path = folder / QTM_XML_NAME
+    json_path = folder / "camera.json"
+    if xml_path.is_file():
+        if json_path.is_file() and "K" in json.loads(json_path.read_text()):
+            raise ValueError(f"{folder.name}: both camera.xml and an explicit K in camera.json supply intrinsics; keep one.")
+        K, dist, resolution = load_qtm_intrinsics(xml_path, folder.name)
+        return K, dist, resolution, 0, QTM_INTRINSICS
+    K, dist, resolution, sensor_orientation = _camera_json_to_intrinsics(json_path)
+    source = EXPLICIT_INTRINSICS if "K" in json.loads(json_path.read_text()) else LEGACY_INTRINSICS
+    return K, dist, resolution, sensor_orientation, source
+
+
 def _android_dist_to_opencv(values: list[float]) -> list[float]:
     vals = [float(v) for v in values]
     if len(vals) >= 5:
@@ -127,16 +150,17 @@ def _metadata_start_epoch_s(path: Path) -> float:
 def load_camera_clips(run_root: Path, detections_root: Path | None = None) -> list[CameraClip]:
     clips: list[CameraClip] = []
     folders = sorted(p for p in run_root.iterdir() if p.is_dir() and (p / "video.mp4").exists())
-    missing = [f"{folder.name}/{name}" for folder in folders for name in ("camera.json", "metadata.json")
-               if not (folder / name).is_file()]
+    missing = [f"{folder.name}/metadata.json" for folder in folders if not (folder / "metadata.json").is_file()]
+    missing += [f"{folder.name}/camera.json" for folder in folders
+                if not (folder / "camera.json").is_file() and not (folder / QTM_XML_NAME).is_file()]
     if missing:
-        raise ValueError("Missing calibration inputs: " + ", ".join(missing) +
-                         ". Each camera needs camera.json with fixed intrinsics and metadata.json with timestamps. "
+        raise ValueError("Missing calibration inputs: " + ", ".join(sorted(missing)) +
+                         ". Each camera needs fixed intrinsics (camera.xml in QTM calibration XML format, or camera.json) "
+                         "and metadata.json with timestamps. "
                          "The loaded output calibration JSON is not automatically used as an intrinsic input.")
     for folder in folders:
-        camera_json = folder / "camera.json"
         metadata_json = folder / "metadata.json"
-        K, dist, resolution, sensor_orientation = _camera_json_to_intrinsics(camera_json)
+        K, dist, resolution, sensor_orientation, intrinsics_source = _folder_intrinsics(folder)
         clip = CameraClip(
             name=folder.name,
             folder=folder,
@@ -145,12 +169,13 @@ def load_camera_clips(run_root: Path, detections_root: Path | None = None) -> li
             dist=dist,
             source_resolution=resolution,
             sensor_orientation=sensor_orientation,
+            intrinsics_source=intrinsics_source,
         )
         if detections_root is not None:
             clip = _with_detections(clip, detections_root, run_root.name)
         clips.append(clip)
     if not clips:
-        raise RuntimeError(f"No camera folders with camera.json and metadata.json found under {run_root}")
+        raise RuntimeError(f"No camera folders with intrinsics and metadata.json found under {run_root}")
     return clips
 
 
@@ -175,6 +200,7 @@ def _with_detections(clip: CameraClip, detections_root: Path, run_name: str) -> 
             dist=clip.dist,
             source_resolution=clip.source_resolution,
             sensor_orientation=clip.sensor_orientation,
+            intrinsics_source=clip.intrinsics_source,
             centroids=centroids,
             fps=fps,
             frame_indices=indices,
@@ -322,7 +348,7 @@ def calibrate_from_log(
         K_image = camera.K.copy()
         K_image[0, 0], K_image[1, 1] = value["fx"], value["fy"]
         warnings_out = list(diagnostics["warnings"])
-        if "K" not in json.loads((clip.folder / "camera.json").read_text()):
+        if clip.intrinsics_source == LEGACY_INTRINSICS:
             warnings_out.append("Legacy factory intrinsics initialized focal length and fixed distortion; verify the capture mode assumptions.")
         source = {
             "method": diagnostics["method"], "log": str(log_path), "run": str(run_root),
@@ -467,9 +493,10 @@ def _sensor_to_decoded_K(clip: CameraClip, width: int, height: int) -> np.ndarra
 
 def _image_space_K(clip: CameraClip, width: int, height: int) -> np.ndarray:
     """Return intrinsics in the decoded video coordinate system."""
-    if "K" in json.loads((clip.folder / "camera.json").read_text()):
+    if clip.intrinsics_source != LEGACY_INTRINSICS:
         if clip.source_resolution != (width, height):
-            raise ValueError(f"{clip.name}: supplied intrinsic resolution differs from detections; no automatic scaling or rotation is allowed for explicit K.")
+            raise ValueError(f"{clip.name}: supplied intrinsic resolution {clip.source_resolution} differs from detections "
+                             f"({width}, {height}); no automatic scaling or rotation is allowed for explicit intrinsics.")
         return clip.K_source.copy()
     row = _manifest_row(clip.folder)
     if not row:

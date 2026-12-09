@@ -7,7 +7,8 @@ camera-to-log lag. Neither mocap pipeline is changed.
 ## Inputs
 
 Upload a calibration ZIP with a folder per camera containing `video.mp4`,
-`metadata.json`, and `camera.json`. Include the matching ArduPilot `.BIN` log(s)
+`metadata.json`, and intrinsics: `camera.xml` (QTM calibration XML, the team
+standard) or `camera.json`. Include the matching ArduPilot `.BIN` log(s)
 anywhere in the ZIP. Then Annotate, Detect, and Calibrate. All cameras must pass;
 a failure does not replace an existing calibration. At least two cameras are
 required. Clear calibration first when replacing an entire calibration flight.
@@ -35,6 +36,30 @@ default and written as `fx = fy`; principal point, skew, and supported OpenCV
 distortion coefficients remain fixed.
 Resolution mismatches are rejected. Zeros for distortion are appropriate only
 if verified.
+### QTM calibration XML (`camera.xml`)
+
+The team standard for intrinsics is the calibration XML from the Qualisys QTM RT
+protocol (`GetParameters Calibration`, also the `.qca` format). Put it in the
+camera folder as `camera.xml`. The bare `<calibration>` root and the
+`<QTM_Parameters_Ver_X.YY>` wrapper are both accepted. A file with several
+`<camera>` entries must contain one whose `serial` equals the camera folder name.
+A `camera.json` alongside it may still carry `calibration_priors`, but not an
+explicit `K`: that would supply intrinsics twice and is rejected.
+
+Per camera, `firetrack/qtm_xml.py` reads `<intrinsic>` and `<fov_video>` and
+converts them as follows:
+
+- `fx = focalLengthU / 64`, `fy = focalLengthV / 64` (QTM sub-pixels to pixels)
+- `cx = centerPointU / 64 - fov_video.left`, `cy = centerPointV / 64 - fov_video.top`
+- resolution = `fov_video` width x height; it must equal the decoded video, as
+  for explicit K
+- OpenCV `dist = [radialDistortion1, radialDistortion2, tangentalDistortion1,
+  tangentalDistortion2, radialDistortion3]`
+
+These conventions come from the protocol documentation and have not yet been
+checked against a real QTM export. `<transform>` (camera pose in QTM's lab frame)
+is parsed but not used.
+
 Legacy Android factory camera.json files still work through the existing sensor
 mapping, with an explicit warning that the mapping assumptions need verification.
 An infinity-focus calibration may not describe autofocus recordings correctly.

@@ -40,7 +40,10 @@ def _samples(path, start, end, fields):
 
 
 def load_priors(folder: Path, frame: dict, start: float, end: float) -> Priors:
-    data = json.loads((folder / 'camera.json').read_text())
+    path = folder / 'camera.json'
+    if not path.is_file():  # intrinsics may come from camera.xml alone; priors stay off
+        return Priors()
+    data = json.loads(path.read_text())
     config = data.get('calibration_priors')
     if not config:
         return Priors()

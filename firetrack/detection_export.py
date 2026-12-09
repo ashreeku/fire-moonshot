@@ -51,9 +51,10 @@ def build_detection_zip(clips_root: Path, detections_root: Path) -> bytes:
             archive.write(npz_path, prefix + "centroids.npz")
             archive.write(summary_path, prefix + "summary.json")
             archive.write(metadata_path, prefix + "metadata.json")
-            camera_path = clip_dir / "camera.json"
-            if camera_path.is_file():
-                archive.write(camera_path, prefix + "camera.json")
+            for name in ("camera.json", "camera.xml"):
+                camera_path = clip_dir / name
+                if camera_path.is_file():
+                    archive.write(camera_path, prefix + name)
             included += 1
         if not included:
             raise FileNotFoundError("No completed camera detections to download")
@@ -62,7 +63,7 @@ def build_detection_zip(clips_root: Path, detections_root: Path) -> bytes:
             "centroids.csv has one row per frame; missing detections have blank x/y and detected=0.\n"
             "epoch_time_s = metadata.json startTime (Unix microseconds) / 1e6 + frame_index / fps.\n"
             "Times are nominal frame times; no interpolation or camera/log offset is applied.\n"
-            "centroids.npz is the original app output. camera.json is copied as supplied and is not revalidated.\n"
+            "centroids.npz is the original app output. camera.json and camera.xml are copied as supplied and are not revalidated.\n"
             "This archive includes completed cameras only; it does not include videos or flight logs.\n"
         ))
     return output.getvalue()

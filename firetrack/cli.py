@@ -229,7 +229,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     calib_log = subparsers.add_parser("calibrate-from-log", help="Estimate upload-mode camera extrinsics from a flight log.")
     calib_log.add_argument("--log", required=True, type=_path, help="Standardized flight_reference.csv covering the calibration run.")
-    calib_log.add_argument("--run-root", required=True, type=_path, help="Calibration camera run root with cam*/camera.json.")
+    calib_log.add_argument("--run-root", required=True, type=_path, help="Calibration camera run root with cam*/camera.xml or cam*/camera.json.")
     calib_log.add_argument("--detections-root", required=True, type=_path, help="Detection output root containing centroids.npz files.")
     calib_log.add_argument("--out-json", required=True, type=_path, help="Calibration JSON to write for upload triangulation.")
     calib_log.add_argument("--sample-count", default=600, type=int, help="Maximum detections per camera, including held-out validation.")
