@@ -122,6 +122,33 @@ def build_predictor():
     return build_sam3_video_predictor(**kwargs)
 
 
+def cuda_safe_cc_configs(configs: list, width: int, height: int) -> list:
+    return [
+        config for config in configs
+        if ((height + config.kwargs["BLOCK_SIZE_H"] - 1) // config.kwargs["BLOCK_SIZE_H"])
+        * ((width + config.kwargs["BLOCK_SIZE_W"] - 1) // config.kwargs["BLOCK_SIZE_W"])
+        <= 65535
+    ]
+
+
+def configure_sam3_connected_components(width: int, height: int) -> None:
+    from sam3.perflib.connected_components import HAS_CC_TORCH
+
+    if HAS_CC_TORCH:
+        return
+
+    from sam3.perflib.triton.connected_components import _local_prop_kernel
+
+    # SAM3 autotunes a tiling whose CUDA grid exceeds the Y-axis limit on 4K masks.
+    valid = cuda_safe_cc_configs(_local_prop_kernel.configs, width, height)
+    if not valid:
+        raise RuntimeError(
+            f"SAM3 connected-components kernel cannot process {width}x{height} masks "
+            "within CUDA's grid limit."
+        )
+    _local_prop_kernel.configs = valid
+
+
 def release_cuda_memory() -> None:
     gc.collect()
     try:
@@ -243,6 +270,7 @@ def run_sam3_on_video(
         )
 
     n_frames, width, height, fps = probe_video(spec.video_path)
+    configure_sam3_connected_components(width, height)
     anchors: list[int] = []
     use_click = click is not None
     if use_click:

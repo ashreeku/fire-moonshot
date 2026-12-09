@@ -222,13 +222,13 @@ def build_parser() -> argparse.ArgumentParser:
     tri.add_argument("--calibration-json", type=_path, help="Calibration JSON to read or write.")
     tri.set_defaults(func=_cmd_triangulate)
 
-    log_summary = subparsers.add_parser("log-summary", help="Show ArduPilot log/camera-run timestamp overlap.")
-    log_summary.add_argument("--log", required=True, type=_path, help="ArduPilot DataFlash .BIN log.")
+    log_summary = subparsers.add_parser("log-summary", help="Show flight CSV/camera-run timestamp overlap.")
+    log_summary.add_argument("--log", required=True, type=_path, help="Standardized flight_reference.csv covering the camera run.")
     log_summary.add_argument("--run-root", required=True, type=_path, help="Camera run root with cam*/metadata.json.")
     log_summary.set_defaults(func=_cmd_log_summary)
 
     calib_log = subparsers.add_parser("calibrate-from-log", help="Estimate upload-mode camera extrinsics from a flight log.")
-    calib_log.add_argument("--log", required=True, type=_path, help="ArduPilot DataFlash .BIN log.")
+    calib_log.add_argument("--log", required=True, type=_path, help="Standardized flight_reference.csv covering the calibration run.")
     calib_log.add_argument("--run-root", required=True, type=_path, help="Calibration camera run root with cam*/camera.json.")
     calib_log.add_argument("--detections-root", required=True, type=_path, help="Detection output root containing centroids.npz files.")
     calib_log.add_argument("--out-json", required=True, type=_path, help="Calibration JSON to write for upload triangulation.")

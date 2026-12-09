@@ -218,7 +218,9 @@ def trajectory_file(triangulation_root: Path, rel: str, fmt: str) -> Path:
     if fmt == "comparison":
         trajectory = path.with_name("trajectory.npz")
         with np.load(trajectory, allow_pickle=False) as data:
-            reference = load_reference(trajectory, data["epoch_times_s"])
+            root = Path(triangulation_root)
+            flight_csv = root.parent / "calibration_logs/flight_reference.csv" if root.name == "triangulation" else None
+            reference = load_reference(trajectory, data["epoch_times_s"], flight_csv)
         if not reference or reference.get("error"):
             raise FileNotFoundError("no current flight-log comparison")
     return path
@@ -242,7 +244,9 @@ def load_trajectory(triangulation_root: Path, rel: str) -> dict:
     stride = max(1, math.ceil(n / MAX_TRAJ_POINTS))
     sl = slice(None, None, stride)
     has_gt = bool(np.isfinite(gt[:, 0]).any())
-    reference = load_reference(path, epochs) if _source_of(rel) == "tracking flight" else None
+    root = Path(triangulation_root)
+    flight_csv = root.parent / "calibration_logs/flight_reference.csv" if root.name == "triangulation" else None
+    reference = load_reference(path, epochs, flight_csv) if _source_of(rel) == "tracking flight" else None
     if reference and "points" in reference:
         reference["points"] = _clean2d(reference["points"][sl])
     return {

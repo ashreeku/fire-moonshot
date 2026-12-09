@@ -10,6 +10,7 @@ DASHBOARD_HTML = b"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FireTrack \xc2\xb7 Ground Control</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2c1 3.5-2 4.8-2 7.5C10 11.4 11 12.5 11 12.5S9 12 8.2 10.4C7 12 6.5 13.6 6.5 15.2 6.5 18.9 9 21.5 12 21.5s5.5-2.6 5.5-6.3c0-3.6-2.4-5.5-3.7-8.2C12.9 5.3 13 3.4 12 2Z' fill='%23CFB991'/%3E%3Cpath d='M12 21.5c1.7 0 3-1.4 3-3.2 0-1.9-1.4-2.8-2-4.3-.7 1-1.6 1.6-1.6 2.9 0 .8.5 1.4.5 1.4s-1-.4-1.4-1.4c-.5.7-.8 1.5-.8 2.4 0 1.8 1.1 2.2 2.3 2.2Z' fill='white'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
@@ -233,7 +234,7 @@ body.no-mocap{
 <header><div class="hud">
   <div class="brand">
     <svg class="flame" viewBox="0 0 24 24" fill="none"><path d="M12 2c1 3.5-2 4.8-2 7.5C10 11.4 11 12.5 11 12.5S9 12 8.2 10.4C7 12 6.5 13.6 6.5 15.2 6.5 18.9 9 21.5 12 21.5s5.5-2.6 5.5-6.3c0-3.6-2.4-5.5-3.7-8.2C12.9 5.3 13 3.4 12 2Z" fill="#FF6A2B"/><path d="M12 21.5c1.7 0 3-1.4 3-3.2 0-1.9-1.4-2.8-2-4.3-.7 1-1.6 1.6-1.6 2.9 0 .8.5 1.4.5 1.4s-1-.4-1.4-1.4c-.5.7-.8 1.5-.8 2.4 0 1.8 1.1 2.2 2.3 2.2Z" fill="#FFC857"/></svg>
-  <div><h1>FIRETRACK</h1><span class="ey">Ground Control</span></div>
+  <div><h1>MOONSHOT</h1><span class="ey">Ground Control</span></div>
   </div>
   <div class="tabs mode-tabs">
     <div class="tab active" id="tab-upload" onclick="setMode('upload')">No-Mocap<span class="sub">camera clips + calibration</span></div>
@@ -299,10 +300,12 @@ body.no-mocap{
               <span id="cal-state" class="cal-state">not loaded</span>
             </div>
             <input type="file" id="cal-run-zip" accept=".zip,application/zip" class="hidden">
+            <input type="file" id="flightcsv" accept=".csv,text/csv" class="hidden">
             <input type="file" id="calfile" accept=".json,application/json" class="hidden">
             <div id="calibration-setup">
             <div class="actions workflow-inputs">
               <button class="upload" onclick="document.getElementById('cal-run-zip').click()" data-keep>@FMT Upload calibration zip</button>
+              <button id="flight-csv-upload" onclick="document.getElementById('flightcsv').click()" data-keep>Upload flight CSV</button>
               <button onclick="document.getElementById('calfile').click()" data-keep>Load calibration JSON</button>
               <span id="cal-log-state" class="hint"></span>
             </div>
@@ -316,6 +319,8 @@ body.no-mocap{
             <div class="workflow-utilities">
               <div class="utility-links">
                 <button id="cal-download" onclick="downloadCalibrationJson()" data-keep disabled>Download calibration JSON</button>
+                <button id="cal-download-detections" onclick="downloadDetections('calibration')" disabled>Download detections</button>
+                <button id="cal-use-as-tracking" onclick="useCalibrationAsTracking()" disabled>Use as tracking run</button>
                 <button type="button" onclick="window.open('/results?mode=nomocap&amp;scope=calibration&amp;run=Calibration%20Flight','_blank','noopener')" data-keep>Review calibration detections</button>
                 <details class="camera-repair">
                   <summary>Reprocess camera</summary>
@@ -352,16 +357,20 @@ body.no-mocap{
               <button id="btn-up-classify" onclick="runFor('classify','tracking')" data-st="classify">@CLS Classify</button>
             </div>
             <div class="workflow-utilities">
-              <details class="camera-repair">
-                <summary>Reprocess camera</summary>
-                <div class="actions">
-                  <label for="repair-camera">Camera</label>
-                  <select id="repair-camera" onchange="updateCameraRepair()" disabled></select>
-                  <button id="clear-camera-outputs" class="danger" onclick="runCameraAction('clear-outputs')" disabled>Clear camera outputs</button>
-                  <button id="annotate-camera" onclick="annotate('tracking',document.getElementById('repair-camera').value)" disabled>Annotate camera</button>
-                  <button id="detect-camera" onclick="runCameraAction('detect')" disabled>Detect camera</button>
-                </div>
-              </details>
+              <div class="utility-links">
+                <button id="tracking-download-detections" onclick="downloadDetections('tracking')" disabled>Download detections</button>
+                <button id="tracking-review-detections" onclick="reviewTrackingDetections()" disabled>Review tracking detections</button>
+                <details class="camera-repair">
+                  <summary>Reprocess camera</summary>
+                  <div class="actions">
+                    <label for="repair-camera">Camera</label>
+                    <select id="repair-camera" onchange="updateCameraRepair()" disabled></select>
+                    <button id="clear-camera-outputs" class="danger" onclick="runCameraAction('clear-outputs')" disabled>Clear camera outputs</button>
+                    <button id="annotate-camera" onclick="annotate('tracking',document.getElementById('repair-camera').value)" disabled>Annotate camera</button>
+                    <button id="detect-camera" onclick="runCameraAction('detect')" disabled>Detect camera</button>
+                  </div>
+                </details>
+              </div>
               <button id="clear-tracking-outputs" class="danger" onclick="clearTrackingOutputs()" disabled>Clear outputs</button>
             </div>
           </section>
@@ -406,7 +415,7 @@ const MOCAP_RAW_STAGES=[
  {id:'triangulate',icon:'@TRI',name:'Triangulate',desc:'Fuse raw-video detections with the 6D mocap data.'},
 ];
 const CALIBRATION_STAGES=[
- {id:'upload',icon:'@FMT',name:'Upload',desc:'Load synced calibration clips and the matching flight logs.'},
+ {id:'upload',icon:'@FMT',name:'Upload',desc:'Load synced calibration clips and flight_reference.csv.'},
  {id:'clicks',icon:'@CLK',name:'Annotate',desc:'Click the calibration drone once per camera.'},
  {id:'detect',icon:'@DET',name:'Detect',desc:'Track the calibration flight in each camera.'},
  {id:'calibrate',icon:'@TRI',name:'Calibrate',desc:'Estimate camera poses, one focal length per camera, and the shared calibration lag.'},
@@ -420,7 +429,7 @@ const TRACKING_STAGES=[
 ];
 const HELP={
  upload:[
-	  ['Calibrate','Upload a calibration zip with camera clips, intrinsics, metadata, and flight logs; then annotate, detect, and calibrate.'],
+	  ['Calibrate','Upload a calibration zip with camera clips, intrinsics, metadata, and one flight_reference.csv; then annotate, detect, and calibrate.'],
   ['Save calibration','Keep the downloaded calibration JSON so fixed camera poses can be reused without recalibrating.'],
   ['Add tracking runs','Upload each tracking zip as its own run, then select it from the run table or dropdown.'],
 	  ['Reconstruct and classify','For the selected run, annotate, detect, triangulate, and classify; inspect outputs in Results below.'],
@@ -592,9 +601,10 @@ function renderList(id,which,items,emptyTitle,emptyBody){
 function renderTrackingRuns(s){
  const sel=document.getElementById('tracking-run'); if(!sel)return;
  const runs=s.tracking_runs||[];
+ const checks=new Set((s.tracking_run_summaries||[]).filter(item=>item.calibration_check).map(item=>item.run));
  activeTrackingRun=s.selected_tracking_run||runs[0]||'';
  const current=sel.value;
- sel.innerHTML=runs.length?runs.map(r=>`<option value="${r}">${r}</option>`).join(''):'<option value="">no tracking flights yet</option>';
+ sel.innerHTML=runs.length?runs.map(r=>`<option value="${r}">${checks.has(r)?'Calibration check ('+r+')':r}</option>`).join(''):'<option value="">no tracking flights yet</option>';
  if(activeTrackingRun)sel.value=activeTrackingRun;
  else if(current&&runs.includes(current))sel.value=current;
  syncResults();
@@ -642,10 +652,15 @@ async function refresh(){
    downloadCalibrationJson();
  }
  document.getElementById('cal-download').disabled=!cal.present;
+ document.getElementById('flight-csv-upload').disabled=running;
+ document.getElementById('cal-download-detections').disabled=running||!(s.uploads||[]).some(v=>v.has_detection);
+ document.getElementById('cal-use-as-tracking').disabled=running||!cal.present||!(s.uploads||[]).length||(s.uploads||[]).some(v=>!v.has_detection);
  document.getElementById('clear-calibration').disabled=running||clearingCalibration;
  const logState=document.getElementById('cal-log-state');
- if(logState){logState.textContent=(s.calibration_log&&s.calibration_log.present)?'flight log loaded':'no flight log loaded';}
+ if(logState){logState.textContent=(s.calibration_log&&s.calibration_log.present)?'flight CSV loaded':'no flight CSV loaded';}
  const detUp=(s.tracking_uploads||[]).filter(v=>v.has_detection).length;
+ document.getElementById('tracking-download-detections').disabled=running||!activeTrackingRun||detUp===0;
+ document.getElementById('tracking-review-detections').disabled=running||!activeTrackingRun||detUp===0;
  const tri=document.getElementById('btn-up-tri');
  if(tri)tri.disabled=running||!cal.present||detUp<2;
  const classify=document.getElementById('btn-up-classify'),classification=s.classification||{};
@@ -667,6 +682,14 @@ function updateProgress(j){
 async function run(stage){
  return runFor(stage,mode);
 }
+async function useCalibrationAsTracking(){
+ try{
+   const r=await fetch('/api/calibration/use-as-tracking',{method:'POST'});
+   const d=await r.json().catch(()=>({}));
+   if(!r.ok){flash(d.error||'Could not add the calibration flight to tracking.');return;}
+   since=0;document.getElementById('log').textContent='';pollLog();
+ }catch(e){flash('Could not add the calibration flight to tracking. Check the connection and try again.');}
+}
 async function clearTrackingOutputs(){
  const run=activeTrackingRun;
  if(!run||clearingTrackingOutputs)return;
@@ -683,7 +706,7 @@ async function clearTrackingOutputs(){
 }
 async function clearCalibration(){
  if(clearingCalibration)return;
- if(!confirm('Delete all calibration clips, metadata, flight logs, annotations, detections, reconstruction outputs, and the saved intrinsics/extrinsics JSON? Tracking runs and their saved results, mocap data, and original files outside the work folder will be kept. This cannot be undone.'))return;
+ if(!confirm('Delete all calibration clips, metadata, the flight CSV, annotations, detections, reconstruction outputs, and the saved intrinsics/extrinsics JSON? Tracking runs and their saved results, mocap data, and original files outside the work folder will be kept. This cannot be undone.'))return;
  clearingCalibration=true;
  document.getElementById('clear-calibration').disabled=true;
  try{
@@ -702,7 +725,7 @@ async function runCameraAction(action,scope='tracking'){
  const run=activeTrackingRun,camera=document.getElementById(prefix+'repair-camera').value;
  if((scope==='tracking'&&!run)||!camera||state.pending||state.running)return;
  const message=scope==='tracking'?`Clear detections for "${camera}" and the reconstruction for "${run}"? All videos, annotations, calibration, and other cameras' detections will be kept. SAM3 will not run until you click Detect camera.`:
-   `Clear calibration detections for "${camera}", the calibration reconstruction, and the active calibration JSON? Other cameras' detections, all videos, intrinsics input files, annotations, flight logs, tracking results, and saved files outside the work folder will be kept. Run Calibrate again after repairing detections. SAM3 will not start automatically.`;
+   `Clear calibration detections for "${camera}", the calibration reconstruction, and the active calibration JSON? Other cameras' detections, all videos, intrinsics input files, annotations, the flight CSV, tracking results, and saved files outside the work folder will be kept. Run Calibrate again after repairing detections. SAM3 will not start automatically.`;
  if(action==='clear-outputs'&&!confirm(message))return;
  state.pending=true;updateCameraRepair(scope);
  try{
@@ -739,6 +762,25 @@ async function downloadCalibrationJson(){
  a.remove();
  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
  flash('Downloaded camera intrinsics/extrinsics JSON.');
+}
+async function downloadDetections(scope){
+ const run=scope==='tracking'?activeTrackingRun:'';
+ if(scope==='tracking'&&!run)return;
+ const query=new URLSearchParams({bucket:scope});
+ if(run)query.set('run',run);
+ try{
+   const response=await fetch('/api/detections/download?'+query);
+   if(!response.ok){flash((await response.text())||'Could not download detections.');return;}
+   const blob=await response.blob();
+   const url=URL.createObjectURL(blob),a=document.createElement('a');
+   a.href=url;a.download=(run||'calibration')+'_detections.zip';
+   document.body.appendChild(a);a.click();a.remove();
+   setTimeout(()=>URL.revokeObjectURL(url),1000);
+ }catch(e){flash('Could not download detections.');}
+}
+function reviewTrackingDetections(){
+ if(!activeTrackingRun)return;
+ window.open('/results?mode=nomocap&scope=tracking&run='+encodeURIComponent(activeTrackingRun),'_blank','noopener');
 }
 async function pollLog(){polling=true;
  let r; try{ r=await(await fetch('/api/log?since='+since)).json(); }catch(e){ polling=false; return; }
@@ -804,6 +846,15 @@ function uploadNoMocapZip(file,bucket){return new Promise((res)=>{
 document.getElementById('cal-run-zip').addEventListener('change',async e=>{
  const f=e.target.files[0]; if(!f)return;
  await uploadNoMocapZip(f,'calibration'); e.target.value=''; refresh();
+});
+document.getElementById('flightcsv').addEventListener('change',async e=>{
+ const f=e.target.files[0]; if(!f)return;
+ try{
+   const r=await fetch('/api/calibration-log?name='+encodeURIComponent(f.name),{method:'POST',body:f});
+   const d=await r.json().catch(()=>({}));
+   flash(r.ok?`Flight CSV loaded: ${d.flights} continuous flight(s).`:(d.error||'Flight CSV upload failed.'));
+ }catch(_){flash('Flight CSV upload failed. Check the connection and try again.');}
+ e.target.value=''; refresh();
 });
 document.getElementById('tracking-run-zip').addEventListener('change',async e=>{
  const f=e.target.files[0]; if(!f)return;

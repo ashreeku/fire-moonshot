@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import threading
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -61,22 +62,25 @@ def build_manifest_from_videos(videos, clicks_json: Path) -> list[dict]:
 
 
 class FrameCache:
-    def __init__(self) -> None:
+    def __init__(self, max_videos: int = 1) -> None:
+        if max_videos < 1:
+            raise ValueError("max_videos must be positive")
         self._lock = threading.Lock()
-        self._path: str | None = None
-        self._cap: cv2.VideoCapture | None = None
+        self._max_videos = max_videos
+        self._caps: OrderedDict[str, cv2.VideoCapture] = OrderedDict()
 
     def read(self, video_path: str, frame_index: int) -> bytes | None:
         with self._lock:
-            if self._path != video_path:
-                if self._cap is not None:
-                    self._cap.release()
-                self._cap = cv2.VideoCapture(video_path)
-                self._path = video_path
-            cap = self._cap
-            if cap is None or not cap.isOpened():
-                self._path = None  # don't cache a failed open; retry next time
+            cap = self._caps.pop(video_path, None)
+            if cap is None:
+                cap = cv2.VideoCapture(video_path)
+            if not cap.isOpened():
+                cap.release()
                 return None
+            self._caps[video_path] = cap
+            if len(self._caps) > self._max_videos:
+                _, old = self._caps.popitem(last=False)
+                old.release()
             cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, frame_index))
             ok, frame = cap.read()
             if not ok:
@@ -130,6 +134,7 @@ class ClicksService:
 
 HTML_PAGE = b"""<!doctype html>
 <html><head><meta charset="utf-8"><title>FireTrack Clicks</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2c1 3.5-2 4.8-2 7.5C10 11.4 11 12.5 11 12.5S9 12 8.2 10.4C7 12 6.5 13.6 6.5 15.2 6.5 18.9 9 21.5 12 21.5s5.5-2.6 5.5-6.3c0-3.6-2.4-5.5-3.7-8.2C12.9 5.3 13 3.4 12 2Z' fill='%23CFB991'/%3E%3Cpath d='M12 21.5c1.7 0 3-1.4 3-3.2 0-1.9-1.4-2.8-2-4.3-.7 1-1.6 1.6-1.6 2.9 0 .8.5 1.4.5 1.4s-1-.4-1.4-1.4c-.5.7-.8 1.5-.8 2.4 0 1.8 1.1 2.2 2.3 2.2Z' fill='white'/%3E%3C/svg%3E">
 <style>
 body{margin:0;font-family:system-ui,sans-serif;background:#111;color:#eee;overflow:hidden}header{padding:10px 14px;background:#1d1d1d;display:flex;gap:10px;align-items:center;flex-wrap:wrap}button{padding:7px 11px;border:1px solid #555;background:#2b2b2b;color:#fff;cursor:pointer;border-radius:4px}#wrap{position:relative;margin:8px auto;width:min(95vw,1400px);height:calc(100vh - 124px);display:flex;align-items:center;justify-content:center}#frame{display:block;max-width:100%;max-height:100%;width:auto;height:auto;border:1px solid #333;cursor:crosshair}#marker{position:absolute;width:24px;height:24px;margin:-12px 0 0 -12px;border:3px solid #00ff5a;border-radius:50%;pointer-events:none;display:none;box-shadow:0 0 0 2px #000}#scrub{width:100%}#status{padding:4px 14px 8px;color:#bbb;font-size:13px}.done{color:#66d17a}.skip{color:#e0a14a}input[type=number]{width:80px;background:#222;color:#eee;border:1px solid #555;padding:5px}
 </style></head><body>

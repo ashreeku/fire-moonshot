@@ -2,7 +2,7 @@
 
 At synchronized camera times, detections are triangulated from every available
 camera. Camera poses and focal lengths are adjusted so those points agree both
-with the ArduPilot position spline and with the source pixels. CasADi supplies
+with the flight-position spline and with the source pixels. CasADi supplies
 the geometry Jacobian; SciPy supplies bounded robust nonlinear least squares.
 """
 from __future__ import annotations
@@ -21,6 +21,10 @@ from .calibration_solver import Priors, SplinePath, left_jacobian, skew
 TRACK_SIGMA_M = 0.20
 PIXEL_SIGMA_PX = 3.0
 PARAMS_PER_CAMERA = 7  # local rotation, position delta, log(f/f0), with fx = fy = f
+
+
+class LagSearchBoundaryError(ValueError):
+    """The fitted camera/log lag needs a wider search interval."""
 
 
 @dataclass(frozen=True)
@@ -561,7 +565,7 @@ def fit_joint_calibration(
     if min(training["positive_depth_fraction"], validation["positive_depth_fraction"]) < 0.95:
         raise ValueError("More than 5% of calibration observations triangulate behind a camera.")
     if search_radius > 0 and min(delta-delta_bounds[0], delta_bounds[1]-delta) < 1e-4:
-        raise ValueError("Shared camera/log lag reached the search boundary.")
+        raise LagSearchBoundaryError("Shared camera/log lag reached the search boundary.")
     for camera, value in zip(cameras, values):
         ratio = value["fx"]/_initial_focal(camera)
         if ratio <= 0.251 or ratio >= 3.99:
@@ -577,6 +581,8 @@ def fit_joint_calibration(
     covariance *= variance
     full_std = np.full(len(best["parameters"]), np.nan)
     full_std[best["free"]] = np.sqrt(np.maximum(np.diag(covariance), 0))
+    if not best["free"][-1]:
+        full_std[-1] = 0.0
     lag_std = float(full_std[-1])
     warnings = []
     if lag_std > 0.05:

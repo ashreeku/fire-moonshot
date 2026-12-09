@@ -19,7 +19,8 @@ import numpy as np
 class FlightTrack:
     epochs: np.ndarray
     lat_lon_alt: np.ndarray
-    clock_spread_s: float
+    clock_spread_s: float | None
+    source_log: str = ""
 
 
 def enu_frame(calibration: dict) -> dict:
@@ -48,45 +49,89 @@ def enu_frame(calibration: dict) -> dict:
     return frames[0]
 
 
-def read_flight_track(path: Path) -> FlightTrack:
-    from pymavlink import DFReader
-    from pymavlink.mavextra import gps_time_to_epoch
+FLIGHT_CSV_FIELDS = ("utc_time_us", "boot_time_us", "lat_deg", "lon_deg",
+                     "alt_amsl_m", "source_log", "clock_spread_us")
 
-    reader = DFReader.DFReader_binary(str(path))
-    positions, clocks = [], []
-    try:
-        while True:
-            msg = reader.recv_match(type=["GPS", "POS"])
-            if msg is None:
-                break
-            if not hasattr(msg, "TimeUS"):
+
+def _file_sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def flight_segments(path: Path) -> list[FlightTrack]:
+    """Validate and split one shared CSV at source-log boundaries and time gaps."""
+    if path.suffix.lower() != ".csv":
+        raise ValueError(f"Expected a standardized flight CSV, got {path.name}.")
+    groups: dict[str, list[tuple[int, int, float, float, float, int | None]]] = {}
+    previous_utc = None
+    with path.open(newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
+        if reader.fieldnames is None or not set(FLIGHT_CSV_FIELDS) <= set(reader.fieldnames):
+            raise ValueError(f"{path.name}: expected columns {', '.join(FLIGHT_CSV_FIELDS)}.")
+        for line, row in enumerate(reader, start=2):
+            try:
+                utc = int(row["utc_time_us"])
+                boot = int(row["boot_time_us"])
+                lat, lon, alt = (float(row[key]) for key in ("lat_deg", "lon_deg", "alt_amsl_m"))
+                source = row["source_log"].strip()
+                spread = int(row["clock_spread_us"]) if row["clock_spread_us"].strip() else None
+            except (TypeError, ValueError, AttributeError) as exc:
+                raise ValueError(f"{path.name}:{line}: invalid flight CSV value.") from exc
+            if (utc < 946_684_800_000_000 or boot < 0 or not source
+                    or not np.isfinite([lat, lon, alt]).all() or abs(lat) > 90 or abs(lon) > 180
+                    or (lat == 0 and lon == 0) or (spread is not None and not 0 <= spread <= 500_000)):
+                raise ValueError(f"{path.name}:{line}: invalid position, clock, or source log.")
+            if previous_utc is not None and utc <= previous_utc:
+                raise ValueError(f"{path.name}:{line}: UTC timestamps must increase strictly.")
+            previous_utc = utc
+            groups.setdefault(source, []).append((utc, boot, lat, lon, alt, spread))
+    if not groups:
+        raise ValueError(f"{path.name}: no flight positions.")
+    segments = []
+    for source, rows in groups.items():
+        clocks = {row[5] for row in rows}
+        if len(clocks) != 1:
+            raise ValueError(f"{path.name}: inconsistent clock spread for {source}.")
+        boots = np.array([row[1] for row in rows], dtype=np.int64)
+        if np.any(np.diff(boots) <= 0):
+            raise ValueError(f"{path.name}: boot times must increase within {source}.")
+        times = np.array([row[0] for row in rows], dtype=np.int64)
+        breaks = np.flatnonzero(np.diff(times) > 1_000_000) + 1
+        for segment in np.split(np.arange(len(rows)), breaks):
+            if len(segment) < 2:
                 continue
-            boot = float(msg.TimeUS) * 1e-6
-            if msg.get_type() == "GPS":
-                if getattr(msg, "I", 0) != 0 or getattr(msg, "Status", 0) < 3 or getattr(msg, "GWk", 0) <= 0:
-                    continue
-                # pymavlink converts GPS week/time-of-week to UTC, including
-                # the GPS-UTC leap-second offset for these modern recordings.
-                clocks.append(gps_time_to_epoch(msg.GWk, msg.GMS) - boot)
-            else:
-                row = (boot, float(msg.Lat), float(msg.Lng), float(msg.Alt))
-                if all(np.isfinite(row)) and -90 <= row[1] <= 90 and -180 <= row[2] <= 180 and (row[1] or row[2]):
-                    positions.append(row)
-    finally:
-        reader.close()
-    if len(clocks) < 2 or len(positions) < 2:
-        raise ValueError(f"{path.name}: needs valid GPS time and fused POS position messages.")
-    offsets = np.asarray(clocks)
-    offset = float(np.median(offsets))
-    spread = float(np.percentile(offsets, 95) - np.percentile(offsets, 5))
-    if spread > 0.5:
-        raise ValueError(f"{path.name}: GPS clock mapping is unstable ({spread:.3f} s spread).")
-    rows = np.asarray(positions)
-    if np.any(np.diff(rows[:, 0]) < 0):
-        raise ValueError(f"{path.name}: boot clock resets inside the log; split the recording first.")
-    _, index = np.unique(rows[:, 0], return_index=True)
-    rows = rows[index]
-    return FlightTrack(rows[:, 0] + offset, rows[:, 1:], spread)
+            selected = [rows[i] for i in segment]
+            spread = next(iter(clocks))
+            segments.append(FlightTrack(
+                np.array([row[0] for row in selected], dtype=np.float64) * 1e-6,
+                np.array([[row[2], row[3], row[4]] for row in selected], dtype=np.float64),
+                spread * 1e-6 if spread is not None else None, source,
+            ))
+    if not segments:
+        raise ValueError(f"{path.name}: no continuous flight has two position samples.")
+    return segments
+
+
+def read_flight_track(path: Path, *, window: tuple[float, float] | None = None) -> FlightTrack:
+    """Select one source log; preserve any gaps inside its requested time span."""
+    if window is not None and (len(window) != 2 or not np.isfinite(window).all() or window[1] <= window[0]):
+        raise ValueError("Flight selection needs an increasing UTC time window.")
+    candidates = [track for track in flight_segments(path)
+                  if window is None or max(track.epochs[0], window[0]) < min(track.epochs[-1], window[1])]
+    sources = {track.source_log for track in candidates}
+    if not candidates or len(sources) != 1:
+        detail = "No continuous flight overlaps" if not candidates else "Multiple flights overlap"
+        raise ValueError(f"{path.name}: {detail} the selected video time window.")
+    if len(candidates) == 1:
+        return candidates[0]
+    return FlightTrack(
+        np.concatenate([track.epochs for track in candidates]),
+        np.concatenate([track.lat_lon_alt for track in candidates]),
+        candidates[0].clock_spread_s, candidates[0].source_log,
+    )
 
 
 def to_calibration_frame(lat_lon_alt: np.ndarray, frame: dict) -> np.ndarray:
@@ -158,7 +203,7 @@ def comparison_metrics(reconstructed: np.ndarray, reference: np.ndarray) -> dict
     }
 
 
-def attach_reference(trajectory_dir: Path, logs: list[Path], calibration_path: Path) -> dict:
+def attach_reference(trajectory_dir: Path, flight_csv: Path, calibration_path: Path) -> dict:
     trajectory_path = trajectory_dir / "trajectory.npz"
     fingerprint = hashlib.sha256(trajectory_path.read_bytes()).hexdigest()
     with np.load(trajectory_path, allow_pickle=False) as data:
@@ -177,23 +222,10 @@ def attach_reference(trajectory_dir: Path, logs: list[Path], calibration_path: P
     frame = enu_frame(calibration)
     clock_delta_s = calibration_clock_delta(calibration)
     log_query_epochs = epochs - clock_delta_s
-    candidates, failures = [], []
-    for path in sorted(logs):
-        try:
-            track = read_flight_track(path)
-        except (ValueError, OSError) as exc:
-            failures.append(str(exc))
-            continue
-        if track.epochs[-1] < log_query_epochs[0] or track.epochs[0] > log_query_epochs[-1]:
-            continue
-        reference = sample_track(track, log_query_epochs, frame)
-        if np.isfinite(reference).all(axis=1).sum() >= 2:
-            candidates.append((path, track, reference))
-    if not candidates:
-        raise ValueError("No flight log overlaps the reconstruction in UTC with usable positions." + (" " + "; ".join(failures) if failures else ""))
-    if len(candidates) != 1:
-        raise ValueError("Multiple flight logs overlap this run; the tracked drone's log cannot be selected automatically.")
-    path, track, reference = candidates[0]
+    track = read_flight_track(flight_csv, window=(float(log_query_epochs[0]), float(log_query_epochs[-1])))
+    reference = sample_track(track, log_query_epochs, frame)
+    if np.isfinite(reference).all(axis=1).sum() < 2:
+        raise ValueError("No continuous flight in the CSV covers at least two reconstruction frames.")
     metric = comparison_metrics(smooth, reference)
     warnings = []
     if "older" in frame_source:
@@ -203,8 +235,10 @@ def attach_reference(trajectory_dir: Path, logs: list[Path], calibration_path: P
     if any(isinstance(w, list) and len(w) == 2 and max(log_query_epochs[0], w[0]) <= min(log_query_epochs[-1], w[1]) for w in windows):
         warnings.append("This recording overlaps the calibration flight; comparison measures calibration consistency, not independent validation.")
     metadata = {
-        "label": "Flight-log reference", "position_source": "ArduPilot POS (fused onboard estimate)",
-        "log": path.name, "world_frame": frame, "frame_source": frame_source,
+        "label": "Flight-log reference", "position_source": "Fused onboard position estimate",
+        "log": flight_csv.name, "source_log": track.source_log, "flight_csv": flight_csv.name,
+        "flight_csv_sha256": _file_sha256(flight_csv),
+        "world_frame": frame, "frame_source": frame_source,
         "time_basis": "log_time = camera_time - calibration camera/log lag",
         "calibration_clock_delta_s": clock_delta_s,
         "clock_spread_s": track.clock_spread_s, "max_interpolation_gap_s": 1.0,
@@ -227,7 +261,8 @@ def attach_reference(trajectory_dir: Path, logs: list[Path], calibration_path: P
         for i, (epoch, rec, ref) in enumerate(zip(epochs, smooth, reference)):
             values = [epoch, *rec, *ref, np.linalg.norm(rec - ref)]
             writer.writerow([i, *[float(v) if np.isfinite(v) else "" for v in values]])
-    print(f"Flight-log reference: {path.name}; {metric['n_reference']}/{len(epochs)} frames covered")
+    source_label = f" ({track.source_log})" if track.source_log else ""
+    print(f"Flight CSV reference: {flight_csv.name}{source_label}; {metric['n_reference']}/{len(epochs)} frames covered")
     if metric["rmse_m"] is not None:
         print(f"Reconstruction vs flight-log reference: RMSE {metric['rmse_m']:.3f} m; median {metric['median_error_m']:.3f} m")
     for warning in warnings:
@@ -235,7 +270,8 @@ def attach_reference(trajectory_dir: Path, logs: list[Path], calibration_path: P
     return metadata
 
 
-def load_reference(trajectory_path: Path, epochs: np.ndarray | None) -> dict | None:
+def load_reference(trajectory_path: Path, epochs: np.ndarray | None,
+                   flight_csv: Path | None = None) -> dict | None:
     metadata_path = trajectory_path.with_name("flight_reference.json")
     if not metadata_path.exists():
         return None
@@ -243,6 +279,12 @@ def load_reference(trajectory_path: Path, epochs: np.ndarray | None) -> dict | N
         metadata = json.loads(metadata_path.read_text())
         if metadata.get("error"):
             return {"error": metadata["error"]}
+        if not metadata.get("flight_csv_sha256"):
+            return {"error": "Flight reference predates the CSV migration. Rerun Triangulate to rebuild it from flight_reference.csv."}
+        if flight_csv is not None and (
+            not flight_csv.is_file() or _file_sha256(flight_csv) != metadata["flight_csv_sha256"]
+        ):
+            return {"error": "Flight CSV changed or is missing. Rerun Triangulate to update the flight reference."}
         if metadata.get("trajectory_sha256") != hashlib.sha256(trajectory_path.read_bytes()).hexdigest():
             return {"error": "Reconstruction changed. Rerun Triangulate to update the flight-log reference."}
         with np.load(trajectory_path.with_name("flight_reference.npz"), allow_pickle=False) as data:

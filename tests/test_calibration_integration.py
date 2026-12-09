@@ -55,7 +55,7 @@ class CalibrationIntegrationTests(unittest.TestCase):
 
     def calibrate(self):
         with patch('firetrack.calibrate_logs.load_drone_track', return_value=self.track):
-            return calibrate_from_log(log_path=Path('test.BIN'), run_root=self.run,
+            return calibrate_from_log(log_path=Path('test.csv'), run_root=self.run,
                                       detections_root=self.detections, out_json=self.output,
                                       offset_search_radius_s=.7, smoothing_m=0)
 
@@ -111,21 +111,22 @@ class CalibrationIntegrationTests(unittest.TestCase):
     def test_log_loader_uses_shared_utc_frame(self):
         track = FlightTrack(np.array([100., 101., 102., 103.]), np.array([[40, -86, 150]]*4), .01)
         with patch('firetrack.calibrate_logs.read_flight_track', return_value=track):
-            converted = load_drone_track(Path('test.BIN'))
+            converted = load_drone_track(Path('test.csv'))
         np.testing.assert_array_equal(converted.epoch_s, track.epochs)
         np.testing.assert_allclose(converted.points_world, [[0, 0, 150]]*4)
         self.assertEqual(converted.frame_name, FRAME)
 
-    def test_log_selection_rejects_ambiguity_and_ignores_nonoverlap(self):
+    def test_log_selection_requires_unique_overlapping_csv_flight(self):
         cfg = WebConfig(self.root)
         cfg.calibration_logs_root.mkdir()
-        for name in ('one.BIN', 'two.BIN'):
-            (cfg.calibration_logs_root/name).touch()
-        with patch('firetrack.webui.summarize_log_and_run', return_value={'cameras': [{'overlap_s': 10}]}):
-            with self.assertRaisesRegex(ValueError, 'Multiple uploaded'):
+        cfg.flight_csv.touch()
+        with patch('firetrack.webui.summarize_log_and_run', side_effect=ValueError('Multiple flights overlap')):
+            with self.assertRaisesRegex(ValueError, 'Multiple flights overlap'):
                 _best_calibration_log_path(cfg)
-        with patch('firetrack.webui.summarize_log_and_run', side_effect=[{'cameras': [{'overlap_s': 0}]}, {'cameras': [{'overlap_s': 10}]}]):
-            self.assertEqual(_best_calibration_log_path(cfg).name, 'two.BIN')
+        with patch('firetrack.webui.summarize_log_and_run', return_value={'cameras': [{'overlap_s': 0}]}):
+            self.assertIsNone(_best_calibration_log_path(cfg))
+        with patch('firetrack.webui.summarize_log_and_run', return_value={'cameras': [{'overlap_s': 10}]}):
+            self.assertEqual(_best_calibration_log_path(cfg), cfg.flight_csv)
 
     def test_sensor_priors_require_explicit_conventions(self):
         folder = self.run/'cam1'

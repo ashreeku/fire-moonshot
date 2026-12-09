@@ -4,7 +4,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from firetrack.clicks import ClicksService
-from firetrack.webui import WebConfig, _ClicksRegistry, clear_calibration, serve_webui
+from firetrack.joint_calibration_solver import LagSearchBoundaryError
+from firetrack.webui import WebConfig, _ClicksRegistry, _upload_calibrate_fn, clear_calibration, serve_webui
 
 
 class ClearCalibrationTests(unittest.TestCase):
@@ -24,15 +25,15 @@ class ClearCalibrationTests(unittest.TestCase):
         removed = [self.make_file("work/" + name) for name in (
             "uploads/cam1/video.mp4", "uploads/cam1/metadata.json",
             "uploads/cam1/camera.json", "uploads/cam1/gps.csv", "uploads/cam1/imu.csv",
-            "uploads/manifest.json", "calibration_logs/one.BIN",
-            "calibration_logs/two.bin", "uploads_clicks.json", "uploads_calibration.json",
+            "uploads/manifest.json", "calibration_logs/flight_reference.csv",
+            "uploads_clicks.json", "uploads_calibration.json",
             "detections/uploads/cam1/centroids.npz", "triangulation/uploads/trajectory.npz",
         )]
         preserved = [self.make_file(name) for name in (
             "original/calibration.zip", "work/webui_state.json",
             "work/tracking_uploads/run1/cam1/video.mp4",
             "work/actual_uploads/run1/cam1/video.mp4", "work/tracking_uploads_run1_clicks.json",
-            "work/tracking_logs/run1/log.BIN", "work/detections/tracking_uploads/run1/centroids.npz",
+            "work/detections/tracking_uploads/run1/centroids.npz",
             "work/triangulation/tracking_uploads/run1/summary.json",
             "work/triangulation/actual_uploads/run1/flight_reference.json",
             "work/dataset_uploads/run1/video.mp4", "work/formatted/run1/video.mp4",
@@ -96,6 +97,24 @@ class ClearCalibrationTests(unittest.TestCase):
             self.assertEqual(label, "upload:clear-calibration")
             job()
             self.assertFalse(kept.exists())
+
+    def test_calibration_retries_only_when_lag_hits_boundary(self):
+        boundary = LagSearchBoundaryError("Shared camera/log lag reached the search boundary.")
+        failed_fit = RuntimeError("Calibration not saved")
+        failed_fit.__cause__ = boundary
+        with patch("firetrack.webui._best_calibration_log_path", return_value=Path("flight_reference.csv")), \
+                patch("firetrack.webui.snapshot_calibration_as_tracking") as snapshot:
+            with patch("firetrack.webui.calibrate_from_log", side_effect=[failed_fit, None]) as fit:
+                _upload_calibrate_fn(self.cfg)()
+            self.assertEqual(fit.call_count, 2)
+            self.assertNotIn("offset_search_radius_s", fit.call_args_list[0].kwargs)
+            self.assertEqual(fit.call_args_list[1].kwargs["offset_search_radius_s"], 4.0)
+            snapshot.assert_called_once_with(self.cfg)
+
+            with patch("firetrack.webui.calibrate_from_log", side_effect=RuntimeError("bad detections")) as fit:
+                with self.assertRaisesRegex(RuntimeError, "bad detections"):
+                    _upload_calibrate_fn(self.cfg)()
+            fit.assert_called_once()
 
 
 if __name__ == "__main__":
