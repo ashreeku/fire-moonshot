@@ -272,7 +272,8 @@ def store_flight_csv(cfg: WebConfig, source, length: int | None = None) -> int:
 
 
 def _has_detection(cfg: WebConfig, spec: VideoSpec) -> bool:
-    return output_paths(spec, cfg.detections_root).summary_path.exists()
+    paths = output_paths(spec, cfg.detections_root)
+    return paths.summary_path.exists() and paths.centroids_path.exists()
 
 
 def _filter(specs: list[VideoSpec], only: list[str] | None) -> list[VideoSpec]:
@@ -1520,6 +1521,9 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
             self._json(200, {"n_cameras": len(cams)})
 
         def _handle_centroid_edit(self, body: dict) -> None:
+            if runner.is_running:
+                self._json(409, {"error": "Wait for the current pipeline job to finish before saving detection edits."})
+                return
             rel = body.get("dir", "") if isinstance(body, dict) else ""
             edits = body.get("edits") if isinstance(body, dict) else None
             if not rel or not isinstance(edits, list):

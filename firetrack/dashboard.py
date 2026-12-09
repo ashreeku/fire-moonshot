@@ -358,6 +358,7 @@ body.no-mocap{
             <div class="workflow-utilities">
               <div class="utility-links">
                 <button id="tracking-download-detections" onclick="downloadDetections('tracking')" disabled>Download detections</button>
+                <button id="tracking-review-detections" onclick="reviewTrackingDetections()" disabled>Review tracking detections</button>
                 <details class="camera-repair">
                   <summary>Reprocess camera</summary>
                   <div class="actions">
@@ -656,6 +657,7 @@ async function refresh(){
  if(logState){logState.textContent=(s.calibration_log&&s.calibration_log.present)?'flight CSV loaded':'no flight CSV loaded';}
  const detUp=(s.tracking_uploads||[]).filter(v=>v.has_detection).length;
  document.getElementById('tracking-download-detections').disabled=running||!activeTrackingRun||detUp===0;
+ document.getElementById('tracking-review-detections').disabled=running||!activeTrackingRun||detUp===0;
  const tri=document.getElementById('btn-up-tri');
  if(tri)tri.disabled=running||!cal.present||detUp<2;
  const classify=document.getElementById('btn-up-classify'),classification=s.classification||{};
@@ -764,6 +766,10 @@ async function downloadDetections(scope){
    document.body.appendChild(a);a.click();a.remove();
    setTimeout(()=>URL.revokeObjectURL(url),1000);
  }catch(e){flash('Could not download detections.');}
+}
+function reviewTrackingDetections(){
+ if(!activeTrackingRun)return;
+ window.open('/results?mode=nomocap&scope=tracking&run='+encodeURIComponent(activeTrackingRun),'_blank','noopener');
 }
 async function pollLog(){polling=true;
  let r; try{ r=await(await fetch('/api/log?since='+since)).json(); }catch(e){ polling=false; return; }

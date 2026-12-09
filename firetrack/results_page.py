@@ -38,13 +38,19 @@ select{font-family:var(--mono);font-size:12px;background:var(--raised);color:var
 .pick label{font-family:var(--mono);font-size:10px;color:var(--faint);letter-spacing:.08em;text-transform:uppercase;display:flex;align-items:center;gap:6px}
 .stage2d{position:relative;flex:1;min-height:0;background:#06090d;border:1px solid var(--line);border-radius:9px;overflow:hidden;display:flex;align-items:center;justify-content:center}
 .detgrid{width:100%;height:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:8px;align-items:center}
+.nomocap .detgrid.four-cameras{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr));align-items:stretch}
 .detpane{min-width:0;height:100%;display:flex;flex-direction:column;gap:6px}
+.nomocap .detgrid.four-cameras .detpane{min-height:0}
 .detpane h3{font-family:var(--mono);font-size:11px;color:var(--muted);font-weight:500;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .detpane.active h3{color:var(--cyan)}
 .fwrap{position:relative;display:flex;align-items:center;justify-content:center;min-height:0;flex:1;line-height:0;background:#030507;border:1px solid var(--line-soft);border-radius:7px;overflow:hidden}
 .fwrap img{display:block;max-width:100%;max-height:100%;width:auto;height:auto}
 .fwrap canvas{position:absolute}
 @media (max-width:920px){.detgrid{grid-template-columns:1fr}}
+@media (max-width:600px){
+ .nomocap .stage2d.four-cameras{min-height:1120px}
+ .nomocap .detgrid.four-cameras{grid-template-columns:1fr;grid-template-rows:repeat(4,minmax(0,1fr))}
+}
 .scene3d{flex:1;min-height:0;width:100%;height:auto;background:#06090d;border:1px solid var(--line);border-radius:9px}
 .controls{display:flex;align-items:center;gap:10px;margin-top:8px}
 .playback{grid-column:1/-1;min-width:0;border-top:1px solid var(--line-soft);padding-top:10px;margin:0}
@@ -70,6 +76,24 @@ body.nomocap{
 }
 .nomocap .stage2d,.nomocap .scene3d,.nomocap .fwrap{background:#000000}
 .nomocap button.primary,.nomocap button.on{color:#000000}
+.nomocap.review-mode .wrap{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
+.nomocap.review-mode .runbar{display:none}
+.nomocap.review-mode .reconstruction-pane{display:none}
+.nomocap.review-mode #detheading{display:none}
+.nomocap.review-mode #camera-picker{display:flex}
+.nomocap.review-mode .detgrid{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+.nomocap.review-mode .detpane:not(.active){display:none}
+.nomocap.review-mode #detedit{flex-wrap:nowrap}
+.nomocap.review-mode #detmeta,.nomocap.review-mode #editinfo{margin:0}
+.nomocap.review-mode #detmeta{white-space:nowrap}
+.nomocap.review-mode #editinfo{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nomocap.review-mode #camera-picker{margin-left:auto;flex:none}
+.nomocap.review-mode .playback{padding-top:4px;gap:8px}
+.nomocap.review-mode #play{width:32px;height:28px;font-size:14px}
+.nomocap.review-mode .playback input[type=range]{height:20px}
+.nomocap.review-mode .playback .meta{font-size:10px}
+@media (max-width:920px){.nomocap.review-mode .stage2d{min-height:65vh}}
+@media (max-width:700px){.nomocap.review-mode #detedit{flex-wrap:wrap}.nomocap.review-mode #editinfo{flex-basis:100%;order:1}}
 #show-reference{display:none;accent-color:var(--green);margin:0 4px 0 0;vertical-align:middle}
 .nomocap #show-reference{display:inline-block}
 #reference-info{font-size:11px;line-height:1.5;overflow-wrap:anywhere}
@@ -85,7 +109,7 @@ body.nomocap{
   </section>
 
   <section class="pane">
-    <div class="hd"><h2>Detection \xc2\xb7 2D</h2><div class="pick" id="camera-picker"><label>Active camera <select id="detsel"></select></label></div></div>
+    <div class="hd" id="detheading"><h2>Detection \xc2\xb7 2D</h2><div class="pick" id="camera-picker"><label>Active camera <select id="detsel"></select></label></div></div>
     <div class="bd">
       <div class="stage2d" id="detstage"><div class="empty" id="detempty">Run detection, then pick a run.</div>
         <div class="detgrid" id="detgrid" style="display:none"></div></div>
@@ -99,7 +123,7 @@ body.nomocap{
     </div>
   </section>
 
-  <section class="pane">
+  <section class="pane reconstruction-pane">
     <div class="hd"><h2>Reconstruction \xc2\xb7 3D</h2></div>
     <div class="bd">
       <canvas class="scene3d" id="scene" width="520" height="360"></canvas>
@@ -129,14 +153,21 @@ body.nomocap{
 <script>
 const resultParams=new URLSearchParams(window.location.search);
 const noMocap=resultParams.get('mode')==='nomocap';
+const reviewMode=noMocap&&resultParams.get('embedded')!=='1'&&['tracking','calibration'].includes(resultParams.get('scope'));
+const nextStage=noMocap&&resultParams.get('scope')==='calibration'?'Calibrate':'Triangulate';
 document.body.classList.toggle('nomocap',noMocap);
 document.body.classList.toggle('embedded',noMocap&&resultParams.get('embedded')==='1');
+document.body.classList.toggle('review-mode',reviewMode);
+if(reviewMode){
+ document.getElementById('editbtn').after(document.getElementById('detmeta'));
+ document.getElementById('detedit').appendChild(document.getElementById('camera-picker'));
+}
 if(noMocap){document.getElementById('reference-label').textContent='flight-log reference';document.getElementById('show-reference').disabled=true;}
 async function getResults(){return (await fetch('/api/results')).json();}
 function opt(v,t){const o=document.createElement('option');o.value=v;o.textContent=t;return o;}
 
 /* ---------- Detection 2D ---------- */
-let det={cams:[],dir:'',frame:0,n_frames:0,editing:false,edits:{}};
+let det={cams:[],dir:'',frame:0,n_frames:0,editing:false,editsByDir:{},saving:false};
 let runVersion=0;
 async function loadOneDet(dir){
  return await (await fetch('/api/centroids?dir='+encodeURIComponent(dir))).json();
@@ -153,11 +184,13 @@ async function loadDetRun(items,activeDir,version=runVersion){
  if(version!==runVersion)return;
  det.cams=[];
  det.dir=activeDir||(items[0]&&items[0].dir)||'';
- det.frame=0;det.edits={};det.editing=false;
+ det.frame=0;det.editsByDir={};det.editing=false;det.saving=false;
  det.cams=cams;
  det.n_frames=det.cams.length?Math.min(...det.cams.map(c=>c.data.n_frames)):0;
  document.getElementById('detempty').style.display='none';
  const grid=document.getElementById('detgrid');
+ grid.classList.toggle('four-cameras',noMocap&&!reviewMode&&cams.length===4);
+ document.getElementById('detstage').classList.toggle('four-cameras',noMocap&&!reviewMode&&cams.length===4);
  grid.style.display='grid';
  grid.innerHTML=det.cams.map(c=>`<div class="detpane ${c.dir===det.dir?'active':''}" data-dir="${c.dir}">
    <h3>${c.label}</h3><div class="fwrap"><img alt=""><canvas></canvas></div>
@@ -168,19 +201,25 @@ async function loadDetRun(items,activeDir,version=runVersion){
  document.getElementById('clearframe').style.display='none';
  document.getElementById('savedits').style.display='none';
  document.getElementById('editinfo').textContent='';
- document.getElementById('detmeta').innerHTML=det.cams.map(c=>{
+ updateDetMeta();
+}
+function updateDetMeta(){
+ const cams=reviewMode?[activeCam()].filter(Boolean):det.cams;
+ document.getElementById('detmeta').innerHTML=cams.map(c=>{
    const m=c.data;
    return `<span>${c.label} <b>${m.n_detected}/${m.n_frames}</b> (${(100*m.n_detected/m.n_frames||0).toFixed(0)}%)</span>`;
  }).join('');
 }
 function activeCam(){return det.cams.find(c=>c.dir===det.dir)||det.cams[0];}
-function setActiveDet(dir,keepEdits=false){
- const same=det.dir===dir;
+function cameraEdits(dir){return det.editsByDir[dir]||(det.editsByDir[dir]={});}
+function setActiveDet(dir){
+ const changed=det.dir!==dir;
  det.dir=dir;
  const sel=document.getElementById('detsel'); if(sel&&sel.value!==dir)sel.value=dir;
  document.querySelectorAll('.detpane').forEach(p=>p.classList.toggle('active',p.dataset.dir===dir));
- if(!keepEdits&&!same)det.edits={};
- updateEditInfo();drawAllOverlays();
+ updateDetMeta();updateEditInfo();
+ if(reviewMode&&changed&&playback.count){const frame=playback.frame;stopPlayback();showPlaybackFrame(frame);}
+ else drawAllOverlays();
 }
 function drawPaneOverlay(pane,frameOverride){
  const cam=det.cams.find(c=>c.dir===pane.dataset.dir); if(!cam)return;
@@ -190,7 +229,7 @@ function drawPaneOverlay(pane,frameOverride){
  canvas.style.left=img.offsetLeft+'px';canvas.style.top=img.offsetTop+'px';
  const ctx=canvas.getContext('2d');ctx.clearRect(0,0,w,h);
  const frame=(frameOverride==null?cam.frame:frameOverride);
- const c=cam.data.centroids[frame],edited=cam.dir===det.dir&&det.edits&&(frame in det.edits);
+ const c=cam.data.centroids[frame],edited=Object.prototype.hasOwnProperty.call(det.editsByDir[cam.dir]||{},frame);
  if(!c||c[0]==null){ctx.fillStyle='#FFC857';ctx.font='12px monospace';
    ctx.fillText(edited?'cleared (edited)':'no detection this frame',10,18);return;}
  const sx=w/cam.data.width,sy=h/cam.data.height,x=c[0]*sx,y=c[1]*sy;
@@ -200,46 +239,57 @@ function drawPaneOverlay(pane,frameOverride){
  ctx.beginPath();ctx.moveTo(x-16,y);ctx.lineTo(x+16,y);ctx.moveTo(x,y-16);ctx.lineTo(x,y+16);ctx.stroke();
 }
 function drawAllOverlays(){document.querySelectorAll('.detpane').forEach(p=>drawPaneOverlay(p));}
-function updateEditInfo(){const n=Object.keys(det.edits||{}).length,info=document.getElementById('editinfo');
- info.textContent=!det.editing?'':(n?`${n} unsaved edit(s)`:'Click the drone to set it \\u00b7 Clear = no detection');
+function updateEditInfo(){const n=Object.values(det.editsByDir).reduce((count,edits)=>count+Object.keys(edits).length,0),info=document.getElementById('editinfo');
+ info.textContent=n?`${n} unsaved edit(s)`:(det.editing?'Click the drone to set it \\u00b7 Clear = no detection':'');
  document.getElementById('savedits').style.display=n?'inline-flex':'none';}
-function toggleEdit(){det.editing=!det.editing;stopPlayback();
+function toggleEdit(){if(det.saving)return;det.editing=!det.editing;stopPlayback();
  if(noMocap)document.body.classList.toggle('editing',det.editing);
  const b=document.getElementById('editbtn');b.textContent=det.editing?'Done':'Edit track';b.classList.toggle('on',det.editing);
  document.getElementById('clearframe').style.display=det.editing?'inline-flex':'none';
  document.querySelectorAll('.fwrap canvas').forEach(c=>c.style.cursor=det.editing?'crosshair':'');updateEditInfo();
  if(noMocap)drawAllOverlays();}
-function clearFrame(){const cam=activeCam();if(!det.editing||!cam)return;
- cam.data.centroids[cam.frame]=[null,null];det.edits[cam.frame]={clear:true};drawAllOverlays();updateEditInfo();}
+function clearFrame(){const cam=activeCam();if(!det.editing||!cam||det.saving)return;
+ cam.data.centroids[cam.frame]=[null,null];cameraEdits(cam.dir)[cam.frame]={clear:true};drawAllOverlays();updateEditInfo();}
 async function saveEdits(){
- const edits=Object.entries(det.edits).map(([f,v])=>v.clear?{frame:+f,clear:true}:{frame:+f,x:v.x,y:v.y});
- if(!edits.length)return;
- const r=await fetch('/api/centroids/edit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dir:det.dir,edits})});
- const d=await r.json().catch(()=>({}));const info=document.getElementById('editinfo');
- if(!r.ok){info.textContent='Save failed: '+(d.error||'error');return;}
- det.edits={};
- const cam=activeCam();
- if(cam&&d.n_detected!=null){cam.data.n_detected=d.n_detected;}
- document.getElementById('detmeta').innerHTML=det.cams.map(c=>{
-   const m=c.data;return `<span>${c.label} <b>${m.n_detected}/${m.n_frames}</b> (${(100*m.n_detected/m.n_frames||0).toFixed(0)}%)</span>`;
- }).join('');
- info.textContent='Saved \\u2014 re-run Triangulate to update 3D.';document.getElementById('savedits').style.display='none';
+ const pending=Object.entries(det.editsByDir).filter(([,edits])=>Object.keys(edits).length);
+ if(!pending.length||det.saving)return;
+ det.saving=true;document.getElementById('savedits').disabled=true;
+ let saved=0,error='';
+ for(const [dir,editsByFrame] of pending){
+   const edits=Object.entries(editsByFrame).map(([f,v])=>v.clear?{frame:+f,clear:true}:{frame:+f,x:v.x,y:v.y});
+   try{
+     const r=await fetch('/api/centroids/edit',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({dir,edits})});
+     const d=await r.json().catch(()=>({}));
+     if(!r.ok)throw new Error(d.error||'request failed');
+     delete det.editsByDir[dir];
+     const cam=det.cams.find(c=>c.dir===dir);
+     if(cam&&d.n_detected!=null)cam.data.n_detected=d.n_detected;
+     saved++;
+   }catch(e){error=`Save failed for ${dir.split('/').pop()}: ${e.message}`;break;}
+ }
+ det.saving=false;document.getElementById('savedits').disabled=false;
+ updateDetMeta();updateEditInfo();drawAllOverlays();
+ document.getElementById('editinfo').textContent=error
+   ? `${error}${saved?` (${saved} camera(s) saved; re-run ${nextStage} after retrying.)`:''}`
+   : `Saved \\u2014 re-run ${nextStage} to update results.`;
 }
 document.getElementById('detgrid').addEventListener('click',e=>{
- if(!det.editing)return;
+ if(!det.editing||det.saving)return;
  const canvas=e.target.closest('canvas'); if(!canvas)return;
- const pane=canvas.closest('.detpane'); setActiveDet(pane.dataset.dir,true);
+ const pane=canvas.closest('.detpane'); setActiveDet(pane.dataset.dir);
  const cam=activeCam(); if(!cam)return;
  const r=canvas.getBoundingClientRect();
  const x=(e.clientX-r.left)*cam.data.width/r.width,y=(e.clientY-r.top)*cam.data.height/r.height;
- cam.data.centroids[cam.frame]=[x,y];det.edits[cam.frame]={x,y};drawAllOverlays();updateEditInfo();
+ cam.data.centroids[cam.frame]=[x,y];cameraEdits(cam.dir)[cam.frame]={x,y};drawAllOverlays();updateEditInfo();
 });
 function clearDet(){
- stopPlayback();det={cams:[],dir:'',frame:0,n_frames:0,editing:false,edits:{}};
+ stopPlayback();det={cams:[],dir:'',frame:0,n_frames:0,editing:false,editsByDir:{},saving:false};
  if(noMocap)document.body.classList.remove('editing');
  document.getElementById('detempty').style.display='block';
  document.getElementById('detgrid').style.display='none';
  document.getElementById('detgrid').innerHTML='';
+ document.getElementById('detgrid').classList.remove('four-cameras');
+ document.getElementById('detstage').classList.remove('four-cameras');
  document.getElementById('detedit').style.display='none';
  document.getElementById('detmeta').innerHTML='';
 }
@@ -384,7 +434,8 @@ async function showPlaybackFrame(frame){
  frame=Math.max(0,Math.min(Number(frame)||0,playback.count-1));
  const epoch=playback.start+frame/playback.fps;
  // Load all camera images before committing either view to the new time.
- const images=await Promise.all(det.cams.map(cam=>new Promise(resolve=>{
+ const visibleCams=reviewMode?[activeCam()].filter(Boolean):det.cams;
+ const images=await Promise.all(visibleCams.map(cam=>new Promise(resolve=>{
    const index=Math.max(0,Math.min(cam.data.n_frames-1,Math.round((epoch-cam.start)*cam.data.fps)));
    const img=new Image();
    img.onload=()=>resolve({cam,index,img,ok:true});
@@ -402,7 +453,7 @@ async function showPlaybackFrame(frame){
    else {const canvas=pane.querySelector('canvas');canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);}
  }
  playback.frame=frame;
- tri.marker=trajectoryMarker(epoch,frame);drawScene();
+ if(!reviewMode){tri.marker=trajectoryMarker(epoch,frame);drawScene();}
  document.getElementById('scrub').value=frame;
  document.getElementById('playposition').textContent=`${(frame/playback.fps).toFixed(2)} / ${((playback.count-1)/playback.fps).toFixed(2)} s`;
  return true;
@@ -459,7 +510,7 @@ async function selectRun(run){
  const version=++runVersion;
  clearDet();clearTri();
  playback.count=0;document.getElementById('playback').style.display='none';
- const loaded=await Promise.allSettled([fillDetSelect(run,version),loadTriForRun(run,version)]);
+ const loaded=await Promise.allSettled([fillDetSelect(run,version),reviewMode?Promise.resolve():loadTriForRun(run,version)]);
  if(version!==runVersion)return;
  if(loaded[0].status==='rejected'){clearDet();document.getElementById('detempty').textContent='Could not load detections.';}
  if(loaded[1].status==='rejected'){clearTri();document.getElementById('trimeta').textContent='Could not load reconstruction.';}
