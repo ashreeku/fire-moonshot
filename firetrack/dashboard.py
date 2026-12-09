@@ -320,6 +320,7 @@ body.no-mocap{
               <div class="utility-links">
                 <button id="cal-download" onclick="downloadCalibrationJson()" data-keep disabled>Download calibration JSON</button>
                 <button id="cal-download-detections" onclick="downloadDetections('calibration')" disabled>Download detections</button>
+                <button id="cal-use-as-tracking" onclick="useCalibrationAsTracking()" disabled>Use as tracking run</button>
                 <button type="button" onclick="window.open('/results?mode=nomocap&amp;scope=calibration&amp;run=Calibration%20Flight','_blank','noopener')" data-keep>Review calibration detections</button>
                 <details class="camera-repair">
                   <summary>Reprocess camera</summary>
@@ -600,9 +601,10 @@ function renderList(id,which,items,emptyTitle,emptyBody){
 function renderTrackingRuns(s){
  const sel=document.getElementById('tracking-run'); if(!sel)return;
  const runs=s.tracking_runs||[];
+ const checks=new Set((s.tracking_run_summaries||[]).filter(item=>item.calibration_check).map(item=>item.run));
  activeTrackingRun=s.selected_tracking_run||runs[0]||'';
  const current=sel.value;
- sel.innerHTML=runs.length?runs.map(r=>`<option value="${r}">${r}</option>`).join(''):'<option value="">no tracking flights yet</option>';
+ sel.innerHTML=runs.length?runs.map(r=>`<option value="${r}">${checks.has(r)?'Calibration check ('+r+')':r}</option>`).join(''):'<option value="">no tracking flights yet</option>';
  if(activeTrackingRun)sel.value=activeTrackingRun;
  else if(current&&runs.includes(current))sel.value=current;
  syncResults();
@@ -652,6 +654,7 @@ async function refresh(){
  document.getElementById('cal-download').disabled=!cal.present;
  document.getElementById('flight-csv-upload').disabled=running;
  document.getElementById('cal-download-detections').disabled=running||!(s.uploads||[]).some(v=>v.has_detection);
+ document.getElementById('cal-use-as-tracking').disabled=running||!cal.present||!(s.uploads||[]).length||(s.uploads||[]).some(v=>!v.has_detection);
  document.getElementById('clear-calibration').disabled=running||clearingCalibration;
  const logState=document.getElementById('cal-log-state');
  if(logState){logState.textContent=(s.calibration_log&&s.calibration_log.present)?'flight CSV loaded':'no flight CSV loaded';}
@@ -678,6 +681,14 @@ function updateProgress(j){
 }
 async function run(stage){
  return runFor(stage,mode);
+}
+async function useCalibrationAsTracking(){
+ try{
+   const r=await fetch('/api/calibration/use-as-tracking',{method:'POST'});
+   const d=await r.json().catch(()=>({}));
+   if(!r.ok){flash(d.error||'Could not add the calibration flight to tracking.');return;}
+   since=0;document.getElementById('log').textContent='';pollLog();
+ }catch(e){flash('Could not add the calibration flight to tracking. Check the connection and try again.');}
 }
 async function clearTrackingOutputs(){
  const run=activeTrackingRun;

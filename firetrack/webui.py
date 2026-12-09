@@ -13,6 +13,7 @@ Built on the stdlib http.server, matching the existing ``clicks serve`` pattern
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import shutil
@@ -22,6 +23,8 @@ from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+import numpy as np
 
 from .clicks import HTML_PAGE as CLICKS_HTML, ClicksService, FrameCache, click_status
 from .calibrate_logs import calibrate_from_log, summarize_log_and_run
@@ -458,6 +461,7 @@ def _tracking_run_summary(cfg: WebConfig, run: str) -> dict:
     ]
     return {
         "run": run,
+        "calibration_check": (root / "calibration_snapshot.json").is_file(),
         "clips": len(uploads),
         "indexed": (root / "manifest.json").exists(),
         "detections": _count_done(uploads),
@@ -607,6 +611,119 @@ def clear_calibration(cfg: WebConfig) -> None:
     results_api.video_path_for.cache_clear()
     print("Cleared calibration clips, metadata, flight logs, annotations, detections, reconstruction, and camera calibration JSON.")
     print("Tracking runs and saved results, mocap data, and files outside the work folder were kept.")
+
+
+def snapshot_calibration_as_tracking(cfg: WebConfig) -> str:
+    """Preserve a calibrated flight and its detections as an independent tracking run."""
+    cameras = validate_calibration(json.loads(cfg.uploads_calibration_json.read_text()))
+    specs = upload_specs(cfg.uploads_root)
+    labels = {spec.label for spec in specs}
+    if len(specs) < 2 or labels != {camera["video"] for camera in cameras}:
+        raise ValueError("Calibration clips and calibrated cameras must match before making a tracking run.")
+    if any(not _has_detection(cfg, spec) for spec in specs):
+        raise ValueError("Detect every calibration camera before making a tracking run.")
+
+    fingerprint = hashlib.sha256(cfg.uploads_calibration_json.read_bytes())
+
+    def hash_file(path: Path) -> None:
+        fingerprint.update(path.name.encode())
+        with path.open("rb") as handle:
+            for chunk in iter(lambda: handle.read(UPLOAD_CHUNK), b""):
+                fingerprint.update(chunk)
+
+    for spec in specs:
+        video = spec.video_path
+        if video.is_symlink() or video.resolve().parent != (cfg.uploads_root / spec.label).resolve():
+            raise ValueError(f"Unsafe calibration video path: {video}")
+        stat = video.stat()
+        fingerprint.update(f"{spec.label}:{stat.st_size}:{stat.st_mtime_ns}".encode())
+        for path in sorted(video.parent.iterdir()):
+            if path == video or not path.is_file():
+                continue
+            if path.is_symlink():
+                raise ValueError(f"Unsafe calibration sidecar: {path}")
+            hash_file(path)
+        detected = output_paths(spec, cfg.detections_root)
+        for path in (detected.centroids_path, detected.summary_path, detected.masks_path):
+            if not path.exists():
+                continue
+            if not path.is_file() or path.is_symlink():
+                raise ValueError(f"Unsafe calibration detection output: {path}")
+            hash_file(path)
+    if cfg.uploads_clicks_json.is_file():
+        hash_file(cfg.uploads_clicks_json)
+    digest = fingerprint.hexdigest()
+    cfg.tracking_uploads_root.mkdir(parents=True, exist_ok=True)
+    detection_parent = cfg.detections_root / TRACKING_UPLOAD_SUBDIR
+    detection_parent.mkdir(parents=True, exist_ok=True)
+    for existing in cfg.tracking_uploads_root.glob("calibration_check*"):
+        marker = existing / "calibration_snapshot.json"
+        try:
+            same_inputs = marker.is_file() and json.loads(marker.read_text()).get("fingerprint") == digest
+        except (OSError, ValueError):
+            same_inputs = False
+        if same_inputs:
+            run = existing.name
+            if all((existing / label / "video.mp4").is_file() and
+                   (detection_parent / run / label / "centroids.npz").is_file()
+                   for label in labels):
+                return run
+    run = "calibration_check"
+    number = 2
+    while (cfg.tracking_uploads_root / run).exists() or (detection_parent / run).exists():
+        run = f"calibration_check_{number}"
+        number += 1
+    target_run = cfg.tracking_uploads_root / run
+    target_detections = detection_parent / run
+    with tempfile.TemporaryDirectory(prefix=f".{run}.", dir=cfg.tracking_uploads_root) as input_tmp, \
+            tempfile.TemporaryDirectory(prefix=f".{run}.", dir=detection_parent) as detection_tmp:
+        staged_run, staged_detections = Path(input_tmp), Path(detection_tmp)
+        for spec in specs:
+            camera_dir = staged_run / spec.label
+            camera_dir.mkdir()
+            for source in spec.video_path.parent.iterdir():
+                shutil.copy2(source, camera_dir / source.name)
+            source_detection = output_paths(spec, cfg.detections_root)
+            dest_detection = staged_detections / spec.label
+            dest_detection.mkdir()
+            new_video = target_run / spec.label / "video.mp4"
+            new_rel = str(Path(TRACKING_UPLOAD_SUBDIR) / run / spec.label)
+            with np.load(source_detection.centroids_path, allow_pickle=False) as data:
+                centroid_data = {key: data[key] for key in data.files}
+            centroid_data.update(video_path=str(new_video), relative_dir=new_rel)
+            np.savez(dest_detection / "centroids.npz", **centroid_data)
+            summary = json.loads(source_detection.summary_path.read_text())
+            summary.update(video_path=str(new_video), relative_dir=new_rel,
+                           centroids_path=str(target_detections / spec.label / "centroids.npz"))
+            summary["masks_path"] = (str(target_detections / spec.label / "masks.npz")
+                                     if source_detection.masks_path.is_file() else None)
+            (dest_detection / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True))
+            if source_detection.masks_path.is_file():
+                shutil.copy2(source_detection.masks_path, dest_detection / "masks.npz")
+        manifest = normalize_nomocap_videos(staged_run)
+        for item in manifest:
+            item["video_path"] = str(target_run / item["label"] / "video.mp4")
+        (staged_run / "manifest.json").write_text(json.dumps(manifest, indent=2))
+        if cfg.uploads_clicks_json.is_file():
+            clicks = json.loads(cfg.uploads_clicks_json.read_text())
+            for row in clicks:
+                if row.get("label") in labels:
+                    row["run"] = str(Path(TRACKING_UPLOAD_SUBDIR) / run)
+                    row["video_path"] = str(target_run / row["label"] / "video.mp4")
+            staged_clicks = [row for row in clicks if row.get("label") in labels]
+        else:
+            staged_clicks = []
+        (staged_run / "calibration_snapshot.json").write_text(json.dumps({"fingerprint": digest}, indent=2))
+        staged_detections.rename(target_detections)
+        try:
+            staged_run.rename(target_run)
+        except Exception:
+            shutil.rmtree(target_detections)
+            raise
+    if staged_clicks:
+        cfg.tracking_run_clicks_json(run).write_text(json.dumps(staged_clicks, indent=2))
+    print(f"Calibration flight is available as tracking run: {run} (detections reused)")
+    return run
 
 
 def upsert_camera(path: Path, camera: dict) -> int:
@@ -782,6 +899,10 @@ def _upload_calibrate_fn(cfg: WebConfig):
             detections_root=cfg.detections_root,
             out_json=cfg.uploads_calibration_json,
         )
+        try:
+            snapshot_calibration_as_tracking(cfg)
+        except Exception as exc:
+            print(f"Calibration saved, but its tracking check could not be created: {exc}")
 
     return run
 
@@ -1132,6 +1253,9 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
                 return
             if route == "/api/calibration/clear":
                 self._handle_calibration_clear()
+                return
+            if route == "/api/calibration/use-as-tracking":
+                self._handle_calibration_use_as_tracking()
                 return
             if route == "/api/calibration/camera":
                 self._handle_calibration_camera(self._read_json())
@@ -1498,6 +1622,15 @@ def serve_webui(*, work_root: Path, host: str, port: int) -> None:
                 self._json(409, {"error": "a job is already running"})
                 return
             self._json(202, {"started": "upload:clear-calibration"})
+
+        def _handle_calibration_use_as_tracking(self) -> None:
+            if not cfg.uploads_calibration_json.is_file():
+                self._json(400, {"error": "Calibrate or load a calibration JSON first."})
+                return
+            if not runner.start("upload:use-as-tracking", lambda: snapshot_calibration_as_tracking(cfg)):
+                self._json(409, {"error": "a job is already running"})
+                return
+            self._json(202, {"started": "upload:use-as-tracking"})
 
         def _handle_dataset_clear(self) -> None:
             for root in (cfg.dataset_uploads_root, cfg.formatted_root, cfg.detections_root, cfg.triangulation_root):
